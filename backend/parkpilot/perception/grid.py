@@ -3,9 +3,10 @@
 Object permanence comes from two rules:
 
 1. Cells keep their log-odds when they leave the field of view (``memory=True``).
-2. Free-space evidence is *not* applied inside the near-field low-object blind zone. A camera
-   that cannot see a bollard at 1 m sees ground through it; trusting that "free" reading
-   would erase the bollard from memory exactly when it matters.
+2. Free-space evidence is *not* applied where a ray cannot see the ground (the geometric
+   blind band in front of the hood and beside the wheels, see :mod:`camera`). A camera that
+   cannot see a curb at 1 m sees past it; trusting that "free" reading would erase the
+   curb from memory exactly when it matters. Such cells stay unobserved: UNKNOWN.
 """
 
 from __future__ import annotations
@@ -26,11 +27,9 @@ class OccupancyGrid:
         config: GridConfig,
         bounds: tuple[float, float, float, float],
         vehicle: VehicleConfig,
-        low_blind_range: float,
     ) -> None:
         self.cfg = config
         self.vehicle = vehicle
-        self.low_blind_range = low_blind_range
         m = config.margin
         self.origin = np.array([bounds[0] - m, bounds[1] - m], dtype=np.float64)
         self.res = config.resolution
@@ -87,7 +86,13 @@ class OccupancyGrid:
             self.logodds *= k
         self._last_t = frame.t
         step = self.res * 0.5
-        free_len = np.minimum(frame.ranges - c.free_margin, c.free_trust_range)
+        # Free space stops short of each hit by a few depth-noise sigmas (never less than
+        # ``free_margin``): noisy hits in front of a surface are erased again, true surfaces
+        # are not eroded.
+        margin = np.full(len(frame.ranges), c.free_margin)
+        if len(frame.ray_sigma) == len(frame.ranges):
+            margin = np.maximum(margin, c.free_sigmas * frame.ray_sigma)
+        free_len = np.minimum(frame.ranges - margin, c.free_trust_range)
         free_len = np.where(frame.hits, free_len, np.minimum(frame.max_ranges, c.free_trust_range))
         free_len = np.where(frame.valid, free_len, 0.0)
         n_steps = math.ceil(float(free_len.max(initial=0.0)) / step)
@@ -95,29 +100,41 @@ class OccupancyGrid:
             s = np.arange(n_steps) * step
             pts = frame.origins[:, None, :] + frame.directions[:, None, :] * s[None, :, None]
             valid = s[None, :] < free_len[:, None]
-            # Only samples near the body can fall in the blind zone; skip the rest.
-            near = int(min(n_steps, math.ceil((self.low_blind_range + 3.5) / step)))
-            blind = np.zeros_like(valid)
-            blind[:, :near] = self._body_distance(frame.ego, pts[:, :near]) < self.low_blind_range
+            # Ground closer than the ray's ground-visible distance is hidden (hood, sill,
+            # vertical field of view): no free-space evidence there.
+            gmin = frame.ground_min if len(frame.ground_min) == len(frame.ranges) else None
+            blind = np.zeros_like(valid) if gmin is None else s[None, :] < gmin[:, None]
             rows, cols = self.to_cells(pts[valid & ~blind])
             ok = self.in_bounds(rows, cols)
             free_mask = np.zeros_like(self.observed)
             free_mask[rows[ok], cols[ok]] = True
-            # Inside the blind zone, free space only erases cells known to hold *tall* things
-            # (a tall object there would have been seen) or moving agents' trails; cells
-            # that ever held a low object stay remembered (object permanence).
+            # Inside the blind band, the ray still passes *above* the ground: it erases cells
+            # known to hold tall things (those would have been seen) and moving agents'
+            # trails, but never cells that held a low object (object permanence). These
+            # cells are not marked observed: the ground there is still unverified.
             rows, cols = self.to_cells(pts[valid & blind])
             ok = self.in_bounds(rows, cols)
             blind_mask = np.zeros_like(self.observed)
             blind_mask[rows[ok], cols[ok]] = True
-            free_mask |= blind_mask & (self.transient | self.tall) & ~self.low
+            blind_mask &= (self.transient | self.tall) & ~self.low
         else:
             free_mask = np.zeros_like(self.observed)
+            blind_mask = np.zeros_like(self.observed)
         hit_pts = frame.hit_points
         rows, cols = self.to_cells(hit_pts)
         ok = self.in_bounds(rows, cols)
         hit_mask = np.zeros_like(self.observed)
         hit_mask[rows[ok], cols[ok]] = True
+        # Inverse sensor model: a noisy depth (night, low-resolution side/rear cameras, long
+        # range) is weaker evidence for the exact cell it lands in. Each cell takes the
+        # strongest weight among this frame's hits on it.
+        hit_weight = np.zeros(self.logodds.shape, dtype=np.float32)
+        if len(frame.ray_sigma) == len(frame.ranges) and len(hit_pts):
+            w = c.sigma_ref / np.maximum(frame.ray_sigma[frame.hits], 1e-6)
+            w = np.clip(w, c.min_hit_weight, 1.0).astype(np.float32)
+            np.maximum.at(hit_weight, (rows[ok], cols[ok]), w[ok])
+        else:
+            hit_weight[hit_mask] = 1.0
         if len(hit_pts) and len(frame.hit_low) == len(frame.hits) and frame.hit_low.any():
             lr, lc = self.to_cells(hit_pts[frame.hit_low[frame.hits]])
             lok = self.in_bounds(lr, lc)
@@ -128,21 +145,16 @@ class OccupancyGrid:
             tr_, tc_ = self.to_cells(tall_pts)
             tok = self.in_bounds(tr_, tc_)
             self.tall[tr_[tok], tc_[tok]] = True
-        if len(hit_pts):
-            # Only tall objects are reported inside the low-object blind zone.
-            near_body = self._body_distance(frame.ego, hit_pts) < self.low_blind_range
-            if near_body.any():
-                nr, nc = self.to_cells(hit_pts[near_body])
-                nok = self.in_bounds(nr, nc)
-                self.tall[nr[nok], nc[nok]] = True
         if transient_hits is not None and transient_hits.any():
             tr, tc = self.to_cells(hit_pts[transient_hits])
             tok = self.in_bounds(tr, tc)
             self.transient[tr[tok], tc[tok]] = True
         self.transient &= self.logodds > -0.5  # forget the flag once seen free again
         free_mask &= ~hit_mask
+        blind_mask &= ~hit_mask & ~free_mask
         self.logodds[free_mask] += c.l_free
-        self.logodds[hit_mask] += c.l_occ
+        self.logodds[blind_mask] += c.l_free
+        self.logodds[hit_mask] += c.l_occ * hit_weight[hit_mask]
         # The space the car body occupies right now is free by definition: clear any
         # ghosts there (e.g. the trail of an agent the car has since followed).
         self._clear_body(frame.ego)

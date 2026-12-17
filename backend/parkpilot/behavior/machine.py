@@ -141,6 +141,7 @@ class ParkPilotAutonomy:
         self._blocked_since: float | None = None
         self._traffic_since: float | None = None
         self._last_traffic_try = -math.inf
+        self._dwell_since: float | None = None
 
     # ------------------------------------------------------------------ public API
     @property
@@ -374,6 +375,13 @@ class ParkPilotAutonomy:
             blocked = self._t - self._blocked_since >= self.cfg.behavior.blocked_patience
         else:
             self._blocked_since = None
+        if stopped and done and not blocked and self._awaiting_inspection(state.pose):
+            # A stall nearby only lacks a close look at its signs: look before moving on.
+            if self._dwell_since is None:
+                self._dwell_since = self._t
+            if self._t - self._dwell_since < self.cfg.behavior.inspection_dwell:
+                self.telemetry.reason = "stopped to read the signs at a nearby stall"
+                return control
         if stopped and (done or blocked):
             why = (
                 "search route blocked"
@@ -382,6 +390,15 @@ class ParkPilotAutonomy:
             )
             return self._exhausted(state, dt, why)
         return control
+
+    def _awaiting_inspection(self, pose: Pose) -> bool:
+        reach = self.cfg.spots.inspection_range
+        return any(
+            not r.candidate.inspected
+            and not r.candidate.occupied
+            and r.candidate.pose.distance_to(pose) <= reach
+            for r in self.telemetry.ranked
+        )
 
     def _exhausted(self, state: VehicleState, dt: float, why: str) -> ControlOutput:
         if self._circles < self.cfg.behavior.max_circles:
@@ -508,7 +525,13 @@ class ParkPilotAutonomy:
             )
             if not checker.path_free(seg):
                 break
-            res = self.planner.plan(out, goal, checker, straight, direction)
+            # Having pulled out, re-enter with a longer straight: a reverse entry needs
+            # some distance after the last curve for the heading to settle.
+            res = self.planner.plan(
+                out, goal, checker, straight + self.cfg.planner.refine_extra_straight, direction
+            )
+            if not (res.success and res.path is not None):
+                res = self.planner.plan(out, goal, checker, straight, direction)
             self.telemetry.plans += 1
             if res.success and res.path is not None:
                 first = np.vstack([[start.x, start.y, start.theta], seg])
@@ -777,7 +800,7 @@ class ParkPilotAutonomy:
         assert self._committed is not None and self.telemetry.goal is not None and self._perc
         b = self.cfg.behavior
         goal = self.telemetry.goal
-        if self._refines < b.refine_attempts:
+        if self._refines < b.refine_attempts + b.recovery_attempts:
             # Re-measure the neighbors and the curb from up close before judging the pose.
             cand = self._committed.candidate
             reverse = abs(angle_diff(goal.pose.theta, cand.pose.theta)) > math.pi / 2
@@ -792,18 +815,31 @@ class ParkPilotAutonomy:
                     obstacle_points=self._perc.grid.occupied_points(),
                 )
                 if fresh.ok:
-                    goal = fresh
-                    self.telemetry.goal = fresh
+                    # Hysteresis: re-measured neighbors jitter by a few cm; only a real
+                    # change of the target is worth another correction maneuver.
+                    moved = fresh.pose.relative_to(goal.pose)
+                    if (
+                        math.hypot(moved.x, moved.y) > self.cfg.goal.goal_update_min
+                        or abs(moved.theta) > self.cfg.goal.refine_heading_tolerance
+                    ):
+                        goal = fresh
+                        self.telemetry.goal = fresh
                     break
         rel = state.pose.relative_to(goal.pose)
         lat_err, head_err = abs(rel.y), abs(angle_diff(state.pose.theta, goal.pose.theta))
         lon_err = abs(rel.x)
+        lat_tol = self.cfg.goal.refine_tolerance
+        if goal.port_distance is not None:
+            # At a charger the lateral position sets the cable reach (C11): be stricter.
+            lat_tol = self.cfg.goal.charger_refine_tolerance
         needs = (
-            lat_err > self.cfg.goal.refine_tolerance
-            or head_err > self.cfg.goal.refine_heading_tolerance
-            or lon_err > 0.3
+            lat_err > lat_tol or head_err > self.cfg.goal.refine_heading_tolerance or lon_err > 0.3
         )
-        if needs and self._refines < b.refine_attempts:
+        # A correction that was cut short (e.g. blocked mid-shuffle, half out of the stall)
+        # leaves a pose that is not parked at all: allow extra attempts to get back in.
+        unparked = lon_err > b.unparked_lon_error or lat_err > 2 * self.cfg.goal.refine_tolerance
+        budget = b.refine_attempts + (b.recovery_attempts if unparked else 0)
+        if needs and self._refines < budget:
             self._refines += 1
             checker = self._checker()
             ends = np.array(
@@ -831,6 +867,12 @@ class ParkPilotAutonomy:
                     f"{math.degrees(head_err):.0f} deg",
                 )
                 return self.driver.hold(state, dt)
+        if unparked:
+            # Half out of the stall is not "parked": re-plan the whole maneuver (the
+            # re-plan budget still bounds this and ends on the fallback ladder).
+            return self._request_replan(
+                state, dt, "correction cut short; re-planning into the spot"
+            )
         self.telemetry.parked_pose = state.pose
         msg = f"parked in spot {self._committed.candidate.id}"
         if goal.port_distance is not None:

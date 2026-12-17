@@ -65,3 +65,19 @@ def test_tracks_deleted_after_misses() -> None:
     for k in range(CFG.max_misses + 1):
         tr.update(0.1 * (k + 1), np.zeros((0, 2)), [])
     assert tr.tracks == []
+
+
+def test_confirmed_track_survives_a_cluster_merge() -> None:
+    # A backing car seen obliquely merges with a parked neighbor for a frame: its centroid
+    # jumps ~2 m. The track must keep its identity and confirmation (no new, unconfirmed
+    # track that would end a yield) and the jump must not become velocity.
+    tr = Tracker(CFG)
+    for k in range(4):
+        tr.update(0.1 * k, _blob(5, 0), [])
+    (track,) = tr.confirmed()
+    merged = np.vstack([_blob(5, 0), _blob(5.5, 0), _blob(6.0, 0), _blob(6.5, 0), _blob(7, 0)])
+    tr.update(0.4, merged, [])
+    tr.update(0.5, merged, [])
+    assert [t.id for t in tr.confirmed()] == [track.id]
+    assert track.speed <= CFG.max_speed
+    assert track.speed < 1.0

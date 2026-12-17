@@ -16,7 +16,7 @@ CFG = ParkPilotConfig()
 
 
 def _open_grid(obstacles: Sequence[tuple[float, float, float, float]] = ()) -> OccupancyGrid:
-    g = OccupancyGrid(GridConfig(), (-20, -20, 20, 20), VEH.config, 1.0)
+    g = OccupancyGrid(GridConfig(), (-20, -20, 20, 20), VEH.config)
     g.observed[:] = True
     for x0, y0, x1, y1 in obstacles:
         r0, c0 = g.to_cells(np.array([x0, y0]))

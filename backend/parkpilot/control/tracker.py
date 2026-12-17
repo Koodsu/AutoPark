@@ -128,7 +128,7 @@ class PathFollower:
         if remaining < 1.0:
             remaining = max(self._gear * along_end, 0.0)
         speed = abs(state.speed)
-        steer = self._steer(state, i, speed)
+        steer = self._steer(state, i, speed, remaining)
         if remaining <= self.cfg.stop_tolerance or (
             i == len(self._poses) - 1 and self._gear * along_end <= 0
         ):
@@ -165,7 +165,7 @@ class PathFollower:
         gear = 1 if state.speed >= 0 else -1
         return gear * a_mag
 
-    def _steer(self, state: VehicleState, i: int, speed: float) -> float:
+    def _steer(self, state: VehicleState, i: int, speed: float, remaining: float) -> float:
         p = state.pose
         wb = self.vehicle.config.wheelbase
         if self._gear > 0:
@@ -183,10 +183,16 @@ class PathFollower:
             preview = self.cfg.steer_preview * max(speed, 0.3)
             j = int(np.searchsorted(self._ext_s, self._ext_s[i] + preview))
             kappa = float(self._kappa[min(j, len(self._kappa) - 1)])
+            # Over the last stretch the final heading matters more than the last few cm of
+            # cross-track: fade the cross-track term out so the car ends straight.
+            fade = (
+                min(1.0, remaining / self.cfg.crosstrack_fade) if self.cfg.crosstrack_fade else 1.0
+            )
             delta_v = (
                 math.atan(wb * kappa)
-                + self.cfg.heading_gain * e_head
-                + math.atan2(-self.cfg.stanley_gain * e_ct, speed + self.cfg.stanley_softening)
+                + self.cfg.heading_gain * (2.0 - fade) * e_head
+                + fade
+                * math.atan2(-self.cfg.stanley_gain * e_ct, speed + self.cfg.stanley_softening)
             )
             delta = -delta_v
         mx = self.vehicle.config.max_steer

@@ -3,10 +3,13 @@
 Each camera casts depth rays across its field of view against ground-truth obstacle edges
 and dynamic agents. The model reproduces the failure modes owners complain about:
 
-* **Near-field blind zones.** Nothing is seen within ``near_blind_range`` of the body, and
-  *low* objects (curbs, bollards, snow piles) disappear within ``low_blind_range`` because
-  they drop below the cameras' view. The ray then "sees past" them, exactly like a camera
-  that only sees ground there.
+* **Geometric near-field blind zones (HW4, H1/H2).** Every camera has a mount height, a
+  vertical field of view and, behind the windshield, the hood and beltline in front of it.
+  A point at height ``H`` and horizontal distance ``t`` is visible only if its sight line
+  clears both, so each ray has a *ground-visible distance* (the blind band in front of the
+  bumper and beside the front wheels) and a height threshold that falls with distance. An
+  object below the threshold is invisible: the ray "sees past" it, like a camera that only
+  sees ground (or the car's own hood) there.
 * **Lighting.** Depth noise grows and range and detection probability shrink at night.
 * **Occlusion.** Only the first surface along a ray is returned.
 * **False positives.** Shadows and puddles (scenario ``phantoms``) and random clutter produce
@@ -24,7 +27,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from numpy.typing import NDArray
 
-from parkpilot.core.config import SensorConfig, VehicleConfig
+from parkpilot.core.config import CameraConfig, SensorConfig, VehicleConfig
 from parkpilot.core.geometry import FloatArray, Pose, segment_intersections
 from parkpilot.world.agents import AgentState
 from parkpilot.world.model import Feature, FeatureKind, PaintedLine, World
@@ -71,6 +74,12 @@ class SensorFrame:
     noise_sigma: float
     """Depth noise scale this frame (m at 10 m range); drives uncertainty-aware margins."""
     lighting: float
+    ground_min: FloatArray = field(default_factory=lambda: np.zeros(0))
+    """Per ray: horizontal distance from the lens at which the ground is visible. Closer
+    ground is hidden by the hood or the vertical field of view: no free-space evidence."""
+    ray_sigma: FloatArray = field(default_factory=lambda: np.zeros(0))
+    """Expected depth noise per ray at its measured range (m). Known from the camera's
+    calibration and resolution class and the lighting, not from ground truth."""
     lines: list[LineObservation] = field(default_factory=list)
     features: list[FeatureObservation] = field(default_factory=list)
     cues: list[CueObservation] = field(default_factory=list)
@@ -91,8 +100,108 @@ class _Segments:
     a: FloatArray
     b: FloatArray
     low: NDArray[np.bool_]
+    height: FloatArray
     agent: NDArray[np.int64]
     """Index into the agent list, or -1 for static obstacles."""
+
+
+AGENT_HEIGHT = {"pedestrian": 1.7, "cart": 1.0, "car": 1.5}
+"""Ground-truth heights of dynamic agents (m)."""
+
+
+def body_exit(
+    origin: FloatArray, dirs: FloatArray, vehicle: VehicleConfig
+) -> tuple[FloatArray, FloatArray]:
+    """Where sight lines from a lens inside the body cross the body outline.
+
+    ``origin`` (2,) and ``dirs`` (N, 2) are in the vehicle frame. Returns the horizontal
+    distance to the crossing and the height of the body edge there (hood nose ahead,
+    beltline at the sides, rear deck behind). Lenses on the body surface get distance 0.
+    """
+    v = vehicle
+    front = v.length - v.rear_overhang - v.hood_setback
+    rear = -v.rear_overhang
+    half = v.width / 2
+    dx, dy = dirs[:, 0], dirs[:, 1]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        tx = np.where(
+            dx > 1e-9,
+            (front - origin[0]) / dx,
+            np.where(dx < -1e-9, (rear - origin[0]) / dx, np.inf),
+        )
+        ty = np.where(np.abs(dy) > 1e-9, (half - np.sign(dy) * origin[1]) / np.abs(dy), np.inf)
+    tx = np.maximum(tx, 0.0)
+    ty = np.maximum(ty, 0.0)
+    side = ty < tx
+    dist = np.where(side, ty, tx)
+    height = np.where(side, v.beltline_height, np.where(dx > 0, v.hood_edge_height, v.deck_height))
+    return np.asarray(dist), np.asarray(height)
+
+
+@dataclass(frozen=True, slots=True)
+class SightModel:
+    """Per-ray vertical visibility: the lowest visible height as a function of distance."""
+
+    height: FloatArray
+    """Lens height per ray (m)."""
+    tan_dep: FloatArray
+    """Tangent of the steepest sight line in the vertical field of view."""
+    edge_dist: FloatArray
+    """Horizontal distance to the occluding body edge (inf: no body occlusion)."""
+    edge_height: FloatArray
+
+    def threshold(self, t: FloatArray) -> FloatArray:
+        """Minimum visible height at horizontal distance ``t`` along each ray (broadcasts
+        over a trailing axis of ``t``)."""
+        h = self.height[..., None] if t.ndim > self.height.ndim else self.height
+        tan = self.tan_dep[..., None] if t.ndim > self.height.ndim else self.tan_dep
+        ed = self.edge_dist[..., None] if t.ndim > self.height.ndim else self.edge_dist
+        eh = self.edge_height[..., None] if t.ndim > self.height.ndim else self.edge_height
+        fov = h - t * tan
+        with np.errstate(divide="ignore", invalid="ignore"):
+            occ = np.where(np.isfinite(ed) & (ed > 1e-6), h - (h - eh) * t / ed, -np.inf)
+        return np.asarray(np.maximum(np.maximum(fov, occ), 0.0))
+
+    @property
+    def ground_min(self) -> FloatArray:
+        """Horizontal distance from the lens at which the ground itself becomes visible."""
+        by_fov = self.height / np.maximum(self.tan_dep, 1e-6)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            by_edge = np.where(
+                np.isfinite(self.edge_dist) & (self.edge_dist > 1e-6),
+                np.where(
+                    self.height > self.edge_height,
+                    self.edge_dist * self.height / (self.height - self.edge_height),
+                    np.inf,
+                ),
+                0.0,
+            )
+        return np.asarray(np.maximum(by_fov, by_edge))
+
+
+def sight_model(
+    cams: tuple[CameraConfig, ...],
+    cam_idx: NDArray[np.int64],
+    local_dirs: FloatArray,
+    vehicle: VehicleConfig,
+) -> SightModel:
+    """Sight model for rays (or arbitrary directions) ``local_dirs`` from cameras ``cam_idx``."""
+    n = len(cam_idx)
+    height = np.empty(n)
+    tan_dep = np.empty(n)
+    edge_dist = np.full(n, np.inf)
+    edge_height = np.zeros(n)
+    for ci, cam in enumerate(cams):
+        sel = cam_idx == ci
+        if not sel.any():
+            continue
+        height[sel] = cam.height
+        tan_dep[sel] = math.tan(cam.max_depression)
+        if cam.body_occluded:
+            d, e = body_exit(np.array([cam.x, cam.y]), local_dirs[sel], vehicle)
+            edge_dist[sel] = d
+            edge_height[sel] = e
+    return SightModel(height, tan_dep, edge_dist, edge_height)
 
 
 class CameraRig:
@@ -101,18 +210,28 @@ class CameraRig:
     def __init__(self, sensor: SensorConfig, vehicle: VehicleConfig) -> None:
         self.cfg = sensor
         self.vehicle = vehicle
-        origins, yaws, ranges = [], [], []
-        for cam in sensor.cameras:
+        origins, yaws, ranges, scales, cam_idx = [], [], [], [], []
+        self.cameras = sensor.rig_cameras
+        for ci, cam in enumerate(self.cameras):
             n = max(2, int(cam.fov / sensor.ray_resolution) + 1)
             for a in np.linspace(-cam.fov / 2, cam.fov / 2, n):
                 origins.append((cam.x, cam.y))
                 yaws.append(cam.yaw + a)
                 ranges.append(cam.max_range)
+                scales.append(cam.pixel_scale)
+                cam_idx.append(ci)
         self._local_origins = np.array(origins, dtype=np.float64)
         self._local_yaws = np.array(yaws, dtype=np.float64)
         self._base_ranges = np.array(ranges, dtype=np.float64)
-        self._cams = [(np.array([c.x, c.y]), c.yaw, c.fov) for c in sensor.cameras]
+        self._pixel_scale = np.array(scales, dtype=np.float64)
+        self.ray_camera = np.array(cam_idx, dtype=np.int64)
+        """Index into :attr:`cameras` for every ray."""
+        self._cams = [(np.array([c.x, c.y]), c.yaw, c.fov) for c in self.cameras]
         self._body_cx = vehicle.length / 2 - vehicle.rear_overhang
+        local_dirs = np.stack([np.cos(self._local_yaws), np.sin(self._local_yaws)], axis=1)
+        self.sight = sight_model(self.cameras, self.ray_camera, local_dirs, vehicle)
+        self.ground_min = self.sight.ground_min
+        """Per ray: horizontal distance from the lens where the ground becomes visible."""
 
     def _lighting_scale(self, lighting: float) -> tuple[float, float, float]:
         c = self.cfg
@@ -125,12 +244,16 @@ class CameraRig:
     def _segments(
         self, world: World, agents: list[AgentState], ego: Pose, reach: float
     ) -> _Segments:
-        a_list, b_list, low_list, ag_list = [], [], [], []
-        polys: list[tuple[FloatArray, bool, int]] = [
-            (o.polygon, o.is_low, -1) for o in world.obstacles
+        a_list, b_list, low_list, h_list, ag_list = [], [], [], [], []
+        low_h = self.cfg.low_height
+        polys: list[tuple[FloatArray, float, bool, int]] = [
+            (o.polygon, o.height, o.is_low or o.height < low_h, -1) for o in world.obstacles
         ]
-        polys += [(ag.polygon(), False, i) for i, ag in enumerate(agents)]
-        for poly, low, idx in polys:
+        polys += [
+            (ag.polygon(), AGENT_HEIGHT.get(ag.spec.kind, 1.5), False, i)
+            for i, ag in enumerate(agents)
+        ]
+        for poly, height, low, idx in polys:
             center = poly.mean(axis=0)
             radius = float(np.max(np.linalg.norm(poly - center, axis=1)))
             if math.hypot(center[0] - ego.x, center[1] - ego.y) - radius > reach:
@@ -138,14 +261,18 @@ class CameraRig:
             a_list.append(poly)
             b_list.append(np.roll(poly, -1, axis=0))
             low_list.append(np.full(len(poly), low))
+            h_list.append(np.full(len(poly), height))
             ag_list.append(np.full(len(poly), idx))
         if not a_list:
             z = np.zeros((0, 2))
-            return _Segments(z, z, np.zeros(0, dtype=bool), np.zeros(0, dtype=np.int64))
+            return _Segments(
+                z, z, np.zeros(0, dtype=bool), np.zeros(0), np.zeros(0, dtype=np.int64)
+            )
         return _Segments(
             np.concatenate(a_list),
             np.concatenate(b_list),
             np.concatenate(low_list),
+            np.concatenate(h_list),
             np.concatenate(ag_list).astype(np.int64),
         )
 
@@ -173,14 +300,10 @@ class CameraRig:
         segs = self._segments(world, agents, ego, float(max_ranges.max()) + 1.0)
         t_mat = segment_intersections(origins, dirs, segs.a, segs.b)  # (R, S)
         if t_mat.shape[1]:
-            pts = (
-                origins[:, None, :]
-                + dirs[:, None, :] * np.where(np.isfinite(t_mat), t_mat, 0.0)[..., None]
-            )
-            body_d = self._body_distance(ego, pts)
-            blind = body_d < c.near_blind_range
-            blind |= segs.low[None, :] & (body_d < c.low_blind_range)
-            t_mat = np.where(blind, np.inf, t_mat)
+            # Hidden below the sight line (hood, beltline, vertical field of view).
+            thr = self.sight.threshold(np.where(np.isfinite(t_mat), t_mat, 1e3))
+            hidden = segs.height[None, :] <= thr
+            t_mat = np.where(hidden, np.inf, t_mat)
             first = np.argmin(t_mat, axis=1)
             true_range = t_mat[np.arange(len(t_mat)), first]
         else:
@@ -189,15 +312,21 @@ class CameraRig:
         valid = rng.random(len(origins)) >= dropout
         hits = (true_range <= max_ranges) & valid
         sigma = (
-            c.range_noise_base + c.range_noise_per_m * np.where(hits, true_range, 0.0)
-        ) * noise_gain
+            (c.range_noise_base + c.range_noise_per_m * np.where(hits, true_range, 0.0))
+            * noise_gain
+            * self._pixel_scale
+        )
         measured = np.where(hits, true_range + rng.normal(0.0, 1.0, len(hits)) * sigma, max_ranges)
         measured = np.clip(measured, 0.05, max_ranges)
         phantom = np.zeros(len(hits), dtype=bool)
         measured, hits, phantom = self._inject_false_positives(
             world, origins, dirs, measured, hits, phantom, max_ranges, rng
         )
+        expected_sigma = (
+            (c.range_noise_base + c.range_noise_per_m * measured) * noise_gain * self._pixel_scale
+        )
         frame = SensorFrame(
+            ray_sigma=expected_sigma,
             t=t,
             ego=ego,
             origins=origins,
@@ -212,6 +341,7 @@ class CameraRig:
             hit_low=(segs.low[first] if len(segs.low) else np.zeros(len(hits), dtype=bool))
             & hits
             & ~phantom,
+            ground_min=self.ground_min,
         )
         if len(segs.agent):
             ray_agent = np.where(hits & ~phantom, segs.agent[first], -1)

@@ -2,7 +2,7 @@ import math
 
 import numpy as np
 
-from parkpilot.core.config import AgentConfig, SensorConfig, VehicleConfig
+from parkpilot.core.config import AgentConfig, RigPreset, SensorConfig, VehicleConfig
 from parkpilot.core.geometry import Pose, points_polygon_distance
 from parkpilot.perception.camera import CameraRig
 from parkpilot.world.agents import AgentSet, AgentSpec
@@ -38,18 +38,49 @@ def test_wall_detected_at_correct_range() -> None:
     assert frame.ranges.shape == frame.hits.shape
 
 
-def test_low_bollard_disappears_in_near_field_but_post_does_not() -> None:
+def _seen(frame_pts: np.ndarray, ob: Obstacle) -> bool:
+    return bool((points_polygon_distance(frame_pts, ob.polygon) < 0.2).any())
+
+
+def test_hood_hides_low_objects_in_front_band_but_not_tall_ones() -> None:
+    # Front bumper is at x=3.8. Windshield cameras look over the hood: the ground is hidden
+    # for about 1.5 m ahead of the bumper, and the lower the object the farther it vanishes.
+    block = box_obstacle("s", ObstacleKind.CURB, Pose(4.4, 0.0, 0.0), 0.3, 1.6, 0.15)
     bollard = Obstacle("b", ObstacleKind.BOLLARD, circle_polygon((4.6, 0.0), 0.15), 0.9)
-    post = Obstacle("p", ObstacleKind.POST, circle_polygon((4.6, 0.0), 0.15), 1.5)
     rng = np.random.default_rng(1)
-    # Front bumper is at x=3.8: the obstacle is 0.65 m away, inside the low blind range.
-    seen_bollard = RIG.sense(0.0, EGO, _world([bollard]), [], rng).hit_points
-    seen_post = RIG.sense(0.0, EGO, _world([post]), [], rng).hit_points
-    assert not (points_polygon_distance(seen_bollard, bollard.polygon) < 0.2).any()
-    assert (points_polygon_distance(seen_post, post.polygon) < 0.2).any()
-    # From farther away the bollard is visible.
-    far = RIG.sense(0.0, Pose(-4, 0, 0), _world([bollard]), [], rng).hit_points
-    assert (points_polygon_distance(far, bollard.polygon) < 0.2).any()
+    assert not _seen(RIG.sense(0.0, EGO, _world([block]), [], rng).hit_points, block)
+    assert _seen(RIG.sense(0.0, EGO, _world([bollard]), [], rng).hit_points, bollard)
+    # From farther back the wheel stop is visible.
+    far = RIG.sense(0.0, Pose(-2.5, 0, 0), _world([block]), [], rng).hit_points
+    assert _seen(far, block)
+    # A front bumper camera (hw4_bumper) sees it right away.
+    bumper = CameraRig(SensorConfig(rig=RigPreset.HW4_BUMPER), VehicleConfig())
+    assert _seen(bumper.sense(0.0, EGO, _world([block]), [], rng).hit_points, block)
+
+
+def test_hw4_rig_has_no_side_looking_door_cameras_and_a_side_band() -> None:
+    names = {c.name for c in RIG.cameras}
+    assert "bumper" not in names and "left" not in names
+    assert {"left_pillar", "left_repeater", "rear", "wide"} <= names
+    # No camera looks straight sideways: pillars look forward-out, repeaters rearward-out.
+    for cam in RIG.cameras:
+        if "pillar" in cam.name:
+            assert 0.6 < abs(cam.yaw) < 1.3
+        if "repeater" in cam.name:
+            assert abs(cam.yaw) > 2.2
+    # A wheel stop beside the front door / wheel arch is in the side blind band.
+    post = box_obstacle("p", ObstacleKind.CURB, Pose(1.9, 1.3, 0.0), 0.5, 0.2, 0.15)
+    frame = RIG.sense(0.0, EGO, _world([post]), [], np.random.default_rng(2))
+    assert not _seen(frame.hit_points, post)
+    assert frame.ground_min.min() > 0.3
+    assert len(frame.ground_min) == len(frame.ranges) == len(frame.ray_sigma)
+
+
+def test_side_and_rear_cameras_are_noisier_than_the_front() -> None:
+    frame = RIG.sense(0.0, EGO, _world([]), [], np.random.default_rng(3))
+    rear = RIG.ray_camera == [c.name for c in RIG.cameras].index("rear")
+    main = RIG.ray_camera == 0
+    assert frame.ray_sigma[rear].min() > frame.ray_sigma[main].min()
 
 
 def test_night_is_noisier_and_shorter_range() -> None:

@@ -23,7 +23,7 @@ def _perception(
     hits: np.ndarray | None = None,
     sigma: float = 0.08,
 ) -> PerceptionOutput:
-    g = OccupancyGrid(GridConfig(), (-20, -20, 40, 20), VEH.config, 1.0)
+    g = OccupancyGrid(GridConfig(), (-20, -20, 40, 20), VEH.config)
     g.observed[:] = True
     for x0, y0, x1, y1 in blocks:
         r0, c0 = g.to_cells(np.array([x0, y0]))

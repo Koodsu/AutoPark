@@ -79,6 +79,23 @@ class Track:
             self.latched_dynamic = True
         return moving or self.reverse_lights
 
+    def may_be_moving(self, cfg: TrackerConfig) -> bool:
+        """A provisional mover for *prediction only* (never for erasing memory).
+
+        Proving motion takes a few frames of net travel; a pedestrian stepping out from
+        between parked cars, seen late by the forward-outward pillar cameras, is already in
+        the aisle by then. Yielding to a confirmed, consistent track that is moving into
+        free space costs little; ignoring it until proven costs a missed hazard.
+        """
+        if self.is_dynamic(cfg):
+            return True
+        return (
+            self.confirmed(cfg)
+            and self.moving_frames >= cfg.provisional_frames
+            and self.free_space_frames >= 1
+            and self.innovation <= cfg.max_innovation
+        )
+
     def both_ends_moved(self, distance: float) -> bool:
         """True if the leading *and* trailing edges advanced along the motion direction.
 
@@ -184,8 +201,16 @@ class Tracker:
             idx, centroid, extent = clusters[ci]
             residual = centroid - predicted[ti]
             tr.innovation = 0.7 * tr.innovation + 0.3 * float(np.hypot(*residual))
-            tr.position = predicted[ti] + cfg.alpha * residual
-            tr.velocity = tr.velocity + (cfg.beta / dt) * residual
+            if abs(extent - tr.extent) <= cfg.extent_jump:
+                tr.position = predicted[ti] + cfg.alpha * residual
+                tr.velocity = tr.velocity + (cfg.beta / dt) * residual
+            else:
+                # The cluster merged with or split from a neighbor: its centroid jump is
+                # segmentation, not motion. Re-anchor on the new centroid, keep velocity.
+                tr.position = centroid.copy()
+            sp = float(np.hypot(*tr.velocity))
+            if sp > cfg.max_speed:
+                tr.velocity *= cfg.max_speed / sp
             tr.extent, tr.points = extent, points[idx]
             tr.hits += 1
             tr.misses = 0
@@ -195,6 +220,30 @@ class Tracker:
             if prior_occupied is not None and float(prior_occupied[idx].mean()) > 0.2:
                 into_free = False  # landing on remembered structure: a static outline
             tr.free_space_frames = tr.free_space_frames + 1 if into_free else tr.free_space_frames
+            if tr.is_dynamic(cfg):
+                moving_mask[idx] = True
+        # Regain: a confirmed track that found no cluster in its gate (typically because the
+        # cluster merged with a parked neighbor and its centroid jumped) takes over the
+        # nearest unclaimed cluster within a wider gate instead of being re-born
+        # unconfirmed. Losing a backing car for a few frames must not end a yield.
+        for ti, tr in enumerate(self.tracks):
+            if ti in matched_tracks or not tr.confirmed(cfg) or not clusters:
+                continue
+            best, best_d = -1, cfg.regain_gate
+            for ci, (_, centroid, _) in enumerate(clusters):
+                d = float(np.hypot(*(centroid - predicted[ti])))
+                if ci not in used and d <= best_d:
+                    best, best_d = ci, d
+            if best < 0:
+                continue
+            matched_tracks.add(ti)
+            used.add(best)
+            idx, centroid, extent = clusters[best]
+            tr.position = centroid.copy()
+            tr.extent, tr.points = extent, points[idx]
+            tr.hits += 1
+            tr.misses = 0
+            tr.age += 1
             if tr.is_dynamic(cfg):
                 moving_mask[idx] = True
         for ti, tr in enumerate(self.tracks):

@@ -68,6 +68,9 @@ class TruthMonitor:
         near = [o for o, c, r in self._obs if np.hypot(*(c - center)) - r < self.radius]
         static = [o.polygon for o in near if o.kind is not ObstacleKind.CURB]
         curbs = [o.polygon for o in near if o.kind is ObstacleKind.CURB]
+        # Mirrors sit above low objects (curbs, wheel stops, cones): only the body can hit them.
+        under = self.vehicle.config.mirror_underside
+        low_ids = {id(o.polygon) for o in near if o.height < under}
         agents = [p for p in agent_polys if np.hypot(*(p.mean(axis=0) - center)) < self.radius]
         pts = _perimeter(foot)
         d_static = _min_dist(pts, static)
@@ -77,7 +80,11 @@ class TruthMonitor:
         def hits(polys: list[FloatArray], d: float) -> bool:
             if d > 0.05:
                 return False
-            return any(polygons_intersect(f, p) for f in foot for p in polys)
+            return any(
+                polygons_intersect(f, p)
+                for p in polys
+                for f in (foot[:1] if id(p) in low_ids else foot)
+            )
 
         collision = hits(static, d_static)
         agent_collision = hits(agents, d_agent)

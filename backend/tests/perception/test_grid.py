@@ -17,7 +17,7 @@ BOUNDS = (-20.0, -20.0, 20.0, 20.0)
 
 
 def _grid(memory: bool = True) -> OccupancyGrid:
-    return OccupancyGrid(GridConfig(memory=memory), BOUNDS, VEH, SENSOR.low_blind_range)
+    return OccupancyGrid(GridConfig(memory=memory), BOUNDS, VEH)
 
 
 def _bollard_world() -> tuple[World, Obstacle]:
@@ -87,11 +87,11 @@ def test_edt_exact_against_brute_force(cells: list[tuple[int, int]]) -> None:
 
 def test_decay_forgets_unobserved_cells() -> None:
     world, bollard = _bollard_world()
-    g = OccupancyGrid(GridConfig(decay_per_s=5.0), BOUNDS, VEH, SENSOR.low_blind_range)
+    g = OccupancyGrid(GridConfig(decay_per_s=5.0), BOUNDS, VEH)
     rng = np.random.default_rng(0)
     for i in range(3):
-        g.update(RIG.sense(0.1 * i, Pose(-6, 0, 0), world, [], rng))
+        g.update(RIG.sense(0.1 * i, Pose(-2, 0, 0), world, [], rng))
     assert _remembers(g, bollard)
     # Look away for a long time: decayed memory drops below the occupied threshold.
-    g.update(RIG.sense(10.0, Pose(-6, 0, math.pi), world, [], rng))
+    g.update(RIG.sense(10.0, Pose(-2, 0, math.pi), world, [], rng))
     assert not _remembers(g, bollard)

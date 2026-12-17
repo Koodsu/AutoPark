@@ -38,9 +38,7 @@ class Perception:
     def __init__(self, config: ParkPilotConfig, bounds: tuple[float, float, float, float]) -> None:
         self.cfg = config
         self.rig = CameraRig(config.sensor, config.vehicle)
-        self.grid = OccupancyGrid(
-            config.grid, bounds, config.vehicle, config.sensor.low_blind_range
-        )
+        self.grid = OccupancyGrid(config.grid, bounds, config.vehicle)
         self.tracker = Tracker(config.tracker)
         self.semantic = SemanticMap()
 

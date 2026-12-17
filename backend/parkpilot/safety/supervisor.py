@@ -108,7 +108,7 @@ class SafetySupervisor:
         tracks = perc.confirmed
         yield_track, yield_kind, min_ttc = None, None, math.inf
         for tr in tracks:
-            dynamic = tr.is_dynamic(self.tracker_cfg)
+            dynamic = tr.may_be_moving(self.tracker_cfg)
             if not dynamic:
                 continue
             ttc = self._time_to_conflict(state, path_ahead, s, tr)

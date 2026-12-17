@@ -132,7 +132,14 @@ class AgentSet:
             return
         nx = a.pose.x + step_len * math.cos(move_dir)
         ny = a.pose.y + step_len * math.sin(move_dir)
-        a.pose = Pose(nx, ny, heading if dist > 1e-9 else a.pose.theta)
+        new_pose = Pose(nx, ny, heading if dist > 1e-9 else a.pose.theta)
+        if abs(math.remainder(new_pose.theta - a.pose.theta, 2 * math.pi)) > 1e-3:
+            # Turning toward the next leg swings the body: don't swing it into the ego.
+            swung = rect_polygon(new_pose, a.length, a.width)
+            if any(polygons_intersect(swung, p) for p in ego_polys):
+                a.waiting = True
+                return
+        a.pose = new_pose
         if dist - step_len <= self.config.waypoint_tolerance:
             a.target += 1
             if a.target >= len(spec.waypoints):

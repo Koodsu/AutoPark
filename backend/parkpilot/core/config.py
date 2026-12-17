@@ -7,6 +7,7 @@ subsystem receives only the section it needs.
 
 from __future__ import annotations
 
+import math
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -55,6 +56,16 @@ class VehicleConfig(FrozenModel):
     """Charge port lateral position (m, + left). Default: rear-left, like many EVs."""
     collision_circles: int = 5
     """Number of disks used to approximate the footprint in the planner's fast check."""
+    hood_edge_height: float = 0.66
+    """Height of the hood's leading edge, the sight-line occluder for windshield cameras (m)."""
+    hood_setback: float = 0.2
+    """How far behind the front bumper that leading edge sits (m)."""
+    beltline_height: float = 0.95
+    """Height of the body shoulder along the sides (m)."""
+    deck_height: float = 1.0
+    """Height of the rear deck / tailgate edge (m)."""
+    mirror_underside: float = 0.9
+    """Height of the mirror housings' underside: lower objects pass under them (m)."""
 
 
 class AgentConfig(FrozenModel):
@@ -70,7 +81,13 @@ class AgentConfig(FrozenModel):
 
 
 class CameraConfig(FrozenModel):
-    """One camera rigidly mounted on the ego (vehicle frame, rear-axle origin)."""
+    """One camera rigidly mounted on the ego (vehicle frame, rear-axle origin).
+
+    Ground visibility is geometric: a point at height ``H`` and horizontal distance ``t``
+    from the lens is visible if the sight line to it is inside the vertical field of view
+    (depression at most ``max_depression``) and, for lenses behind the glass, passes over
+    the body edge it crosses (the hood nose ahead, the beltline at the sides).
+    """
 
     name: str
     x: float
@@ -81,27 +98,115 @@ class CameraConfig(FrozenModel):
     """Horizontal field of view (rad)."""
     max_range: float
     """Daylight detection range (m)."""
+    height: float = 1.2
+    """Lens height above the ground (m)."""
+    max_depression: float = 0.6
+    """Steepest downward sight line inside the vertical field of view (rad)."""
+    body_occluded: bool = False
+    """True for lenses that look out over the body (windshield): the hood and beltline hide
+    the ground near the car. Surface-mounted lenses (pillars, repeaters, rear, bumper) are
+    limited by their vertical field of view only."""
+    pixel_scale: float = 1.0
+    """Depth-noise multiplier from the resolution class: about 5 MP front cameras are 1.0,
+    the about 1.4 MP side and rear cameras have half the linear resolution, hence 2.0."""
 
 
-def _default_cameras() -> tuple[CameraConfig, ...]:
-    return (
-        CameraConfig(name="front", x=2.6, y=0.0, yaw=0.0, fov=2.1, max_range=32.0),
-        CameraConfig(name="rear", x=-0.9, y=0.0, yaw=3.14159, fov=2.1, max_range=20.0),
-        CameraConfig(name="left", x=1.2, y=0.95, yaw=1.5708, fov=1.9, max_range=16.0),
-        CameraConfig(name="right", x=1.2, y=-0.95, yaw=-1.5708, fov=1.9, max_range=16.0),
-    )
+class RigPreset(StrEnum):
+    """Camera suites of the vehicle variants the same software has to run on (H6)."""
+
+    HW4_NO_BUMPER = "hw4_no_bumper"
+    """Model 3 Highland 2023-24 / pre-2025 Model Y: no front bumper camera."""
+    HW4_BUMPER = "hw4_bumper"
+    """2025+ Model Y and later refreshes: adds the front bumper camera."""
+    HW4_BUMPER_RADAR = "hw4_bumper_radar"
+    """Model S/X: bumper camera plus HD radar (radar is an informational flag only)."""
+
+
+# AI4 camera fields of view, ranges and mount positions are NOT published. The numbers
+# below are estimates from the owner's-manual layout (windshield above the mirror, B pillars
+# looking forward-outward, fender repeaters looking rearward-outward, rear above the plate,
+# optional bumper camera) and typical body dimensions of a mid-size sedan/crossover. Ranges
+# are scaled-down "useful for parking" ranges, not Tesla's highway detection ranges.
+_WINDSHIELD = dict(x=1.85, height=1.35, body_occluded=True, pixel_scale=1.0)
+_PILLAR = dict(x=1.15, height=1.15, max_depression=0.61, fov=1.6, max_range=25.0, pixel_scale=2.0)
+_REPEATER = dict(x=2.95, height=0.95, max_depression=0.52, fov=1.4, max_range=25.0, pixel_scale=2.0)
+
+
+def hw4_cameras(preset: RigPreset = RigPreset.HW4_NO_BUMPER) -> tuple[CameraConfig, ...]:
+    """The camera suite of one vehicle variant (estimates; see the comment above)."""
+    cams = [
+        CameraConfig(
+            name="main",
+            y=0.0,
+            yaw=0.0,
+            fov=0.87,
+            max_range=40.0,
+            max_depression=0.26,
+            **_WINDSHIELD,
+        ),
+        CameraConfig(
+            name="wide",
+            y=0.05,
+            yaw=0.0,
+            fov=2.09,
+            max_range=25.0,
+            max_depression=0.70,
+            **_WINDSHIELD,
+        ),
+        CameraConfig(name="left_pillar", y=0.93, yaw=1.0, **_PILLAR),
+        CameraConfig(name="right_pillar", y=-0.93, yaw=-1.0, **_PILLAR),
+        CameraConfig(
+            name="left_repeater",
+            y=0.99,
+            yaw=2.53,
+            **_REPEATER,
+        ),
+        CameraConfig(
+            name="right_repeater",
+            y=-0.99,
+            yaw=-2.53,
+            **_REPEATER,
+        ),
+        CameraConfig(
+            name="rear",
+            x=-0.88,
+            y=0.0,
+            yaw=math.pi,
+            fov=2.3,
+            max_range=20.0,
+            height=1.0,
+            max_depression=1.13,
+            pixel_scale=2.0,
+        ),
+    ]
+    if preset is not RigPreset.HW4_NO_BUMPER:
+        cams.append(
+            CameraConfig(
+                name="bumper",
+                x=3.78,
+                y=0.0,
+                yaw=0.0,
+                fov=2.6,
+                max_range=12.0,
+                height=0.5,
+                max_depression=1.05,
+                pixel_scale=2.0,
+            )
+        )
+    return tuple(cams)
 
 
 class SensorConfig(FrozenModel):
-    """Camera-only perception model (C7, C8). No ultrasonics, no lidar."""
+    """Camera-only perception model (C7, C8; HW4 layout, H1-H3). No ultrasonics, no lidar."""
 
-    cameras: tuple[CameraConfig, ...] = Field(default_factory=_default_cameras)
+    rig: RigPreset = RigPreset.HW4_NO_BUMPER
+    """Vehicle variant. The default is the harder one: no front bumper camera."""
+    cameras: tuple[CameraConfig, ...] = ()
+    """Explicit camera list; empty means the cameras of ``rig``."""
     ray_resolution: float = 0.025
     """Angular spacing of depth rays (rad, ~1.4 deg)."""
-    near_blind_range: float = 0.25
-    """Nothing is seen closer than this to the body: below the cameras' view (m)."""
-    low_blind_range: float = 1.4
-    """Low objects (curbs, bollards, snow piles) vanish inside this distance of the body (m)."""
+    low_height: float = 0.5
+    """Objects lower than this are "low" (stereo point height): curbs, wheel stops, cones."""
     range_noise_base: float = 0.02
     """Depth noise standard deviation at zero range in daylight (m)."""
     range_noise_per_m: float = 0.006
@@ -125,6 +230,15 @@ class SensorConfig(FrozenModel):
     paint_night_penalty: float = 0.35
     """Read-probability reduction for paint (not signs) at lighting 0."""
 
+    @property
+    def rig_cameras(self) -> tuple[CameraConfig, ...]:
+        return self.cameras or hw4_cameras(self.rig)
+
+    @property
+    def radar(self) -> bool:
+        """Informational only: radar fusion is out of scope (S/X only, role unpublished)."""
+        return self.rig is RigPreset.HW4_BUMPER_RADAR
+
 
 class GridConfig(FrozenModel):
     """Log-odds occupancy grid with temporal memory (C7)."""
@@ -141,9 +255,15 @@ class GridConfig(FrozenModel):
     l_max: float = 3.5
     occupied_threshold: float = 1.0
     """Log-odds above which a cell counts as occupied (two consistent hits)."""
-    free_margin: float = 0.35
-    """Free-space carving stops this far short of a hit, so depth noise cannot erode thin
-    surfaces such as bumpers and pillars (m)."""
+    free_margin: float = 0.1
+    """Free-space carving stops at least this far short of a hit, so depth noise cannot
+    erode thin surfaces such as bumpers and pillars (m)..."""
+    free_sigmas: float = 2.0
+    """...or this many of the ray's expected depth-noise sigmas, whichever is larger."""
+    sigma_ref: float = 0.1
+    """Depth noise at or below which a hit carries the full ``l_occ`` (m)..."""
+    min_hit_weight: float = 0.3
+    """...noisier hits are weighted by ``sigma_ref / sigma``, but at least this much."""
     free_trust_range: float = 12.0
     """Free-space evidence beyond this range is ignored (stereo depth is unreliable)."""
     memory: bool = True
@@ -186,6 +306,16 @@ class TrackerConfig(FrozenModel):
     """Log-odds at or below which a cell counts as confidently free (seen free often)."""
     cue_radius: float = 2.5
     """Max distance between a visual cue and a track centroid to attach it (m)."""
+    provisional_frames: int = 2
+    """Frames above ``dynamic_speed`` after which a confirmed track moving into free space
+    is predicted as a possible mover (yield only; memory still needs proof)."""
+    extent_jump: float = 1.0
+    """An extent change larger than this between frames is a merge/split: the centroid jump
+    does not update the velocity (m)."""
+    max_speed: float = 4.0
+    """Physical speed cap for tracked agents in a parking lot (m/s)."""
+    regain_gate: float = 2.5
+    """Wider gate in which a confirmed but unmatched track re-acquires a cluster (m)."""
 
 
 class SpotDetectionConfig(FrozenModel):
@@ -301,6 +431,8 @@ class PlannerConfig(FrozenModel):
     """Length of the straight segment that ends perpendicular parking paths (m)."""
     parallel_final_straight: float = 0.7
     """Forward straightening segment that ends parallel parking paths (m)."""
+    refine_extra_straight: float = 0.8
+    """Extra final straight for a REFINE re-entry after pulling out of the stall (m)."""
 
 
 class GoalConfig(FrozenModel):
@@ -328,8 +460,12 @@ class GoalConfig(FrozenModel):
     """Max lateral / longitudinal deviation explored by that search (m)."""
     goal_slack: float = 0.1
     """Extra margin the final pose must have beyond the planning margin (m)."""
+    goal_update_min: float = 0.15
+    """A re-measured final pose replaces the current goal only if it moved this much (m)."""
     refine_tolerance: float = 0.12
     """Residual lateral error that triggers a REFINE correction maneuver (m)."""
+    charger_refine_tolerance: float = 0.07
+    """Lateral REFINE tolerance at charger stalls, where it decides the cable reach (m)."""
     refine_heading_tolerance: float = 0.026
     """Residual heading error that triggers a REFINE correction maneuver (rad)."""
 
@@ -376,6 +512,9 @@ class ControlConfig(FrozenModel):
     """Speed softening term of the Stanley controller (m/s)."""
     heading_gain: float = 2.0
     """Heading-error gain of the reverse controller."""
+    crosstrack_fade: float = 1.0
+    """The reverse controller fades its cross-track term out over this final distance of a
+    segment, so the car ends aligned with the path (m)."""
     steer_preview: float = 0.5
     """Curvature feedforward preview time, covering steering actuator lag (s)."""
     speed_gain: float = 1.8
@@ -458,12 +597,19 @@ class BehaviorConfig(FrozenModel):
     """Re-plans tolerated toward one spot before trying the next one."""
     refine_attempts: int = 2
     """Correction maneuvers allowed in REFINE (C3)."""
+    recovery_attempts: int = 2
+    """Extra attempts when a correction was cut short and the car is not in the stall."""
+    unparked_lon_error: float = 0.5
+    """Longitudinal error beyond which the car does not count as parked at all (m)."""
     stop_speed: float = 0.05
     """Speed below which the car counts as stopped (m/s)."""
     maneuver_distance: float = 7.0
     """Distance to the goal at which APPROACH becomes MANEUVER (m)."""
     replan_tracking_error: float = 0.6
     """Cross-track error that invalidates the current plan (m)."""
+    inspection_dwell: float = 3.0
+    """At the end of the search route, wait up to this long for a nearby stall's signs to
+    be read before moving down the fallback ladder (s)."""
     yield_timeout: float = 25.0
     """Yielding longer than this triggers a re-plan around the agent (s)."""
     blocked_patience: float = 5.0

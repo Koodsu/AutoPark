@@ -68,3 +68,21 @@ def test_loop_and_validation() -> None:
     assert agents.agents[0].polygon().shape == (4, 2)
     with pytest.raises(ValueError):
         AgentSet.from_specs(CFG, [AgentSpec("x", "cart", ((0, 0),), 1.0)])
+
+
+def test_turning_car_does_not_swing_into_a_stopped_ego() -> None:
+    # The car backs out to (0, 0) and then turns to drive along +x. Turning swings its
+    # 4.6 m body; with the ego stopped right there the agent waits instead.
+    spec = AgentSpec("c", "car", ((0, 3), (0, 0), (10, 0)), 1.0, reversing=True)
+    ego = Pose(-3.0, -1.8, 0.0)
+    ego_poly = rect_polygon(Pose(-1.1, -1.8, 0.0), 4.75, 1.92)
+    agents = AgentSet.from_specs(CFG, [spec])
+    a = agents.agents[0]
+    t = 0.0
+    for _ in range(80):
+        agents.step(t, 0.1, ego, [ego_poly])
+        t += 0.1
+    from parkpilot.core.geometry import polygons_intersect
+
+    assert not polygons_intersect(a.polygon(), ego_poly)
+    assert a.waiting
