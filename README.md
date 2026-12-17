@@ -21,38 +21,89 @@ Motivation and the complaint-to-capability map: [docs/PROBLEM_STATEMENT.md](docs
 
 ## Before / after
 
-`make bench` runs all 16 scenarios x 5 seeds for ParkPilot and a deliberately naive
+`make bench` runs all 20 scenarios x 5 seeds for ParkPilot and a deliberately naive
 baseline (first visible spot, no legality checks, no gear-change penalty, timed
 re-planning, memoryless single-frame perception, no persistence filter, constant crawl,
-line-centred nose-in, no fallback). Full report: [docs/BENCHMARK.md](docs/BENCHMARK.md).
+line-centred nose-in, no fallback, and on cold start: no parked map, UNKNOWN = free) on
+two camera rigs: HW4 without a bumper camera and HW4 with one. Full report, with
+per-rig and per-scenario tables and a before/after table against the previous camera
+model: [docs/BENCHMARK.md](docs/BENCHMARK.md).
 
-| Metric | Baseline | ParkPilot |
-|---|---:|---:|
-| Park success rate (excl. expected handbacks) | 64% | 100% |
-| Collisions (total) | 7 | 0 |
-| Curb contacts (total) | 18 | 0 |
-| Legality violations (total) | 10 | 0 |
-| Missed hazards (total) | 0 | 0 |
-| False stops (total) | 764 | 35 |
-| Gear changes per park | 8.5 | 2.3 |
-| Re-plans per park | 19.0 | 0.1 |
-| Time to park (s) | 59.9 | 46.8 |
-| Mean speed (m/s) | 0.60 | 1.19 |
-| Peak jerk, raw (m/s^3) | 13.9 | 8.3 |
-| Peak jerk excl. emergency stops (m/s^3) | 4.6 | 2.4 |
-| Final lateral error (m) | 0.10 | 0.04 |
-| Final heading error (deg) | 3.0 | 0.6 |
-| Min side clearance at rest (m) | 0.93 | 0.84 |
-| Walking distance (m) | 16.6 | 12.7 |
-| Selection matches oracle | 30% | 100% |
-| Abort/handback with reason | 0% | 100% |
+Parking scenarios (16), HW4 rig:
 
-Across 160 runs ParkPilot parked in every run where parking was the right outcome, with 0
-collisions, 0 curb contacts, 0 legality violations and 0 missed hazards; every final
-heading is within 1.5 deg and every charge port within 0.5 m of its charger. "Min side clearance at rest" is lower for ParkPilot only because the
-baseline mostly ends up in roomy stalls far from the entrance.
+| Metric | Baseline, no bumper cam | ParkPilot, no bumper cam | Baseline, bumper cam | ParkPilot, bumper cam |
+|---|---:|---:|---:|---:|
+| Park success rate (excl. expected handbacks) | 28% | 97% | 23% | 99% |
+| Collisions (total) | 5 | 0 | 10 | 0 |
+| Curb contacts (total) | 2 | 0 | 0 | 0 |
+| Legality violations (total) | 5 | 0 | 4 | 0 |
+| Missed hazards (total) | 0 | 0 | 0 | 0 |
+| False stops (total) | 949 | 135 | 1138 | 103 |
+| Gear changes per park | 8.2 | 2.5 | 9.5 | 2.7 |
+| Re-plans per park | 18.0 | 0.5 | 19.8 | 0.5 |
+| Time to park (s) | 56.1 | 48.9 | 56.7 | 49.1 |
+| Mean speed (m/s) | 0.63 | 1.15 | 0.62 | 1.14 |
+| Peak jerk excl. emergency stops (m/s^3) | 5.6 | 2.7 | 4.4 | 2.4 |
+| Final lateral error (m) | 0.14 | 0.04 | 0.10 | 0.04 |
+| Final heading error (deg) | 2.8 | 0.5 | 3.1 | 0.4 |
+| Walking distance (m) | 18.0 | 12.7 | 12.9 | 12.7 |
+| Selection matches oracle | 28% | 100% | 47% | 100% |
+| Abort/handback with reason | 0% | 100% | 0% | 100% |
+
+Across 220 ParkPilot runs (both rigs, cold start and sentry runs included): 0
+collisions, 0 curb contacts, 0 legality violations, 0 missed hazards, 0 departure
+contacts. Every run that did not park handed back with a reason. With the previous,
+more forgiving camera model ParkPilot parked 100% (46.8 s, 35 false stops over 80 runs)
+and the baseline 64%; the HW4 blind bands cost ParkPilot about 2 s per park and some
+garage_pillars runs (see below), and cost the baseline far more.
 
 ![The baseline in dance_spot_opens: memoryless perception, it stops for every flicker](docs/img/baseline_memoryless.png)
+
+## HW4 realism & cold start
+
+The camera model follows the HW4 layout researched in
+[docs/HW4_CONSTRAINTS.md](docs/HW4_CONSTRAINTS.md): ground visibility is geometric
+(each camera's mounting height and lowest viewing angle decide how close to the car a
+point of a given height can be seen), which leaves a band in front of the bumper and
+beside the front fenders where low objects are invisible. Two rig presets exist:
+`hw4_no_bumper` (default) and `hw4_bumper` (adds a bumper camera that sees the ground
+about 0.1 m ahead). The rig is selectable in the HMI and in `parkpilot bench --rigs`.
+
+The hard case is **cold start**: the car wakes up parked, and whatever was put in the
+blind band while it slept is invisible. Four `wake_*` scenarios cover it (a 0.3 m post
+in front, a bollard by the fender, a cone that appeared while parked, and a lost parked
+map). ParkPilot runs a depart mission (WAKE -> VERIFY -> REVEAL -> DEPART):
+
+- **Parked map.** The occupancy grid and the swept path are saved at park time and
+  restored on wake; occupied cells are kept, free-space confidence decays with a 3 h
+  half-life (the area could have changed), and the swept path stays free longest.
+- **UNKNOWN is not free.** Near-field cells that nothing vouches for are UNKNOWN and are
+  treated as occupied by the body (not the mirrors) in the collision checker.
+- **Reveal maneuvers.** If the intended way out crosses UNKNOWN cells and no comparable
+  path avoids them, the car picks a short, guard-free creep (straight or full lock,
+  either gear) that maximizes the unverified cells its cameras would see, minus a
+  length cost, and repeats up to four times. The purpose is shown in the banner and the
+  decision log.
+- **Handback** with the specific region ("check for low objects ...") when nothing
+  verifies the way out. Sentry mode (optional) invalidates cells where something moved
+  near the car while it was parked; with it off, `wake_object_appeared` is still safe.
+
+Cold start, 5 seeds per row (departure contacts / departed):
+
+| Scenario | Baseline, no bumper cam | ParkPilot, no bumper cam | Baseline, bumper cam | ParkPilot, bumper cam |
+|---|---:|---:|---:|---:|
+| `wake_pillar_front` | 5 / 0% | 0 / 100% | 0 / 100% | 0 / 100% |
+| `wake_low_post_side` | 5 / 0% | 0 / 100% | 4 / 20% | 0 / 100% |
+| `wake_object_appeared` | 5 / 100% | 0 / 100% | 5 / 100% | 0 / 100% |
+| `wake_memory_lost` | 10 / 0% | 0 / 100% | 0 / 100% | 0 / 100% |
+
+ParkPilot has 0 hazards missed and 0 unjustified handbacks. Only `wake_memory_lost`
+needs reveals (2 reveals, 9.3 s and 2.05 m of verification without a bumper camera);
+elsewhere the parked map already knows the object and the guarded path goes around it.
+The HMI draws UNKNOWN as violet hatching and still-unverified cells on the way out in
+magenta, and a Cold start panel shows the rig, the parked-map trust and the reveal.
+
+![Reveal maneuver in wake_memory_lost: reversing to let the cameras see ahead of the bumper](docs/img/cold_start_reveal.png)
 
 ## Quickstart
 
@@ -67,7 +118,7 @@ make dev         # backend on :8000, Vite on :5173 (proxying /api and /ws)
 make test        # backend pytest (coverage >= 85%) + frontend vitest
 make lint        # ruff, ruff format, mypy --strict, tsc, eslint, prettier
 make bench       # full A/B benchmark -> docs/BENCHMARK.md and docs/img/bench_*.png
-make e2e         # Playwright: start both servers, park in charger_stall
+make e2e         # Playwright: park in charger_stall; leave wake_pillar_front
 make schema      # export the protocol JSON Schema and regenerate TS types
 ```
 
@@ -114,21 +165,33 @@ and the ADRs in [docs/adr/](docs/adr/).
 - Line-less inference only offers gaps between two parked vehicles, not open row ends.
 - Pure Python: Hybrid A* runs ~1-2 ms per expansion. In tight aisles it can exhaust its
   budget; it then retries with 3x the budget and a finer steering set before the fallback
-  ladder moves on (garage_pillars now parks 5/5).
+  ladder moves on.
+- HW4 model: camera poses and fields of view are estimates, not measured calibration.
+  The rear fisheye and the bumper camera are assumed to see the ground about 0.1-0.15 m
+  from the bumper; with a narrower rear view every reverse out of a spot would be
+  unverifiable. Camera degradation (sun glare, dirt/blockage, flicker), a camera health
+  monitor, coverage-aware behavior and perception latency are not modelled yet.
+- The UNKNOWN guard is used by the depart mission only; parking missions rely on the
+  memory grid and the supervisor as before.
+- Sentry mode is simplified: it invalidates map cells near tracks of things that moved
+  near the parked car; it does not detect objects that were placed without being seen.
 - The baseline re-plans on a 2 s timer rather than every perception frame (every frame
   would be slower to benchmark and only worse for the baseline).
 
 ## Where ParkPilot still underperforms
 
-- `dynamic_agents`: about 18 s lost yielding per run. The car waits until predicted
+- `dynamic_agents`: about 20 s lost yielding per run. The car waits until predicted
   conflicts clear, including for a car that backs out and then drives slowly ahead of it.
   A car-following mode was tried; it cut yield time to ~15 s but made time-to-park worse
   (more gear changes behind a slow car), so it was not kept.
 - Raw peak jerk reaches 40 m/s^3 (the emergency brake build-up limit) in scenarios where
   a pedestrian steps out from between parked cars and is confirmed late. Peak jerk
   excluding those genuine emergency stops is ~2-5 m/s^3.
-- 35 false stops remain over 80 runs (the baseline has 764). They are brief yields to
-  clutter that looks like a moving object for a few frames.
+- `garage_pillars` under HW4: 7/10 park; in 3 runs a pillar base seen late blocks the
+  last re-plan and the car hands back with a reason (the old camera model parked 5/5).
+- More false stops under HW4 (135 and 103 per 80 runs vs 35): the visibility edge of a
+  low curb slides with the car and looks like a mover for a few frames.
+- Charge port within 0.6 m of the charger (was 0.5 m with the previous camera model).
 - Charger alignment depends on mounting: with the port 0.33 m inside the rear bumper and
   no bumper overhang in the 2D model, a pedestal *behind* the stall head cannot get within
   0.5 m. The scenarios use pedestals on the stall line and a wall box on the garage side
