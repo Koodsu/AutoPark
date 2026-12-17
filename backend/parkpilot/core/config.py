@@ -126,7 +126,7 @@ class RigPreset(StrEnum):
 # below are estimates from the owner's-manual layout (windshield above the mirror, B pillars
 # looking forward-outward, fender repeaters looking rearward-outward, rear above the plate,
 # optional bumper camera) and typical body dimensions of a mid-size sedan/crossover. Ranges
-# are scaled-down "useful for parking" ranges, not Tesla's highway detection ranges.
+# are scaled-down "useful for parking" ranges, not highway detection ranges.
 _WINDSHIELD = dict(x=1.85, height=1.35, body_occluded=True, pixel_scale=1.0)
 _PILLAR = dict(x=1.15, height=1.15, max_depression=0.61, fov=1.6, max_range=25.0, pixel_scale=2.0)
 _REPEATER = dict(x=2.95, height=0.95, max_depression=0.52, fov=1.4, max_range=25.0, pixel_scale=2.0)
