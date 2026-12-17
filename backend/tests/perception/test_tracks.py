@@ -109,3 +109,18 @@ def test_pedestrian_translating_without_free_space_evidence_may_be_moving() -> N
         pts = np.stack([np.full(5, 5.0), np.linspace(2.0, 2.0 - 0.1 * k, 5)], axis=1)
         grow.update(0.1 * k, pts, [])
     assert not grow.tracks[0].may_be_moving(CFG)
+
+
+def test_a_mover_that_stands_still_long_enough_becomes_static_again() -> None:
+    tr = Tracker(CFG)
+    k = 0
+    for k in range(12):  # walks 1.2 m into view: proven mover
+        tr.update(0.1 * k, _blob(5.0 + 0.1 * k, 0.0), [], np.ones(6, dtype=bool))
+    t = tr.tracks[0]
+    assert t.is_dynamic(CFG)
+    for j in range(1, CFG.unlatch_frames // 2):  # a short pause: still a mover
+        tr.update(0.1 * (k + j), _blob(6.1, 0.0), [])
+    assert t.is_dynamic(CFG)
+    for j in range(CFG.unlatch_frames // 2, CFG.unlatch_frames + 10):
+        tr.update(0.1 * (k + j), _blob(6.1, 0.0), [])
+    assert not t.is_dynamic(CFG)

@@ -43,6 +43,8 @@ class Track:
     """Hits when the track was born; both ends of a real mover leave them behind."""
     origin: FloatArray | None = None
     """Where the track was first seen; net displacement separates movers from parallax."""
+    still_frames: int = 0
+    """Matched frames since the track last showed sustained motion."""
 
     def confirmed(self, cfg: TrackerConfig) -> bool:
         return self.hits >= cfg.confirm_frames
@@ -65,6 +67,8 @@ class Track:
         """
         if not self.confirmed(cfg):
             return False
+        if self.latched_dynamic and self.still_frames >= cfg.unlatch_frames:
+            self.latched_dynamic = False
         if self.latched_dynamic:
             return True
         moving = (
@@ -227,6 +231,8 @@ class Tracker:
             tr.misses = 0
             tr.age += 1
             tr.moving_frames = tr.moving_frames + 1 if tr.speed > cfg.dynamic_speed else 0
+            # Single noisy frames above the speed threshold do not count as moving again.
+            tr.still_frames = 0 if tr.moving_frames >= cfg.moving_frames else tr.still_frames + 1
             into_free = prior_free is not None and float(prior_free[idx].mean()) >= 0.5
             if prior_occupied is not None and float(prior_occupied[idx].mean()) > 0.2:
                 into_free = False  # landing on remembered structure: a static outline
