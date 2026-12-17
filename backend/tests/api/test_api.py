@@ -110,3 +110,19 @@ def test_rest_and_websocket(tmp_path: Path) -> None:
     assert client.get("/api/preferences").json()["direction"] == "nose_in"
     with client.websocket_connect("/ws/runs/unknown") as ws, contextlib.suppress(Exception):
         ws.receive_text()  # closed with code 4404
+
+
+def test_cold_start_run_streams_unknown_cells_and_rig() -> None:
+    from parkpilot.api.frames import build_frame
+    from parkpilot.api.session import SessionManager
+    from parkpilot.preferences.store import InMemoryPreferenceStore
+
+    mgr = SessionManager(InMemoryPreferenceStore())
+    session = mgr.start("wake_memory_lost", "parkpilot", 0, None, "hw4_no_bumper", False)
+    for _ in range(12):
+        session.sim.step()
+    frame = build_frame(session.sim, seq=1, system="parkpilot")
+    assert frame.rig == "hw4_no_bumper"
+    assert frame.cold_start is not None and not frame.cold_start.memory_restored
+    assert frame.cold_start.unknown_cells
+    assert frame.state in ("WAKE", "VERIFY", "REVEAL")

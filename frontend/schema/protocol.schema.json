@@ -37,6 +37,59 @@
       "title": "AckMessage",
       "type": "object"
     },
+    "ColdStartView": {
+      "additionalProperties": false,
+      "description": "Depart mission state for the HMI. Cells are flat grid indices (row * nx + col).",
+      "properties": {
+        "memory_restored": {
+          "title": "Memory Restored",
+          "type": "boolean"
+        },
+        "memory_trust": {
+          "title": "Memory Trust",
+          "type": "number"
+        },
+        "reveal_purpose": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reveal Purpose"
+        },
+        "sentry": {
+          "title": "Sentry",
+          "type": "boolean"
+        },
+        "unknown_cells": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Unknown Cells",
+          "type": "array"
+        },
+        "unverified_cells": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Unverified Cells",
+          "type": "array"
+        }
+      },
+      "required": [
+        "memory_restored",
+        "memory_trust",
+        "sentry",
+        "unknown_cells",
+        "unverified_cells",
+        "reveal_purpose"
+      ],
+      "title": "ColdStartView",
+      "type": "object"
+    },
     "ConfigResponse": {
       "additionalProperties": false,
       "properties": {
@@ -267,6 +320,17 @@
           "title": "Clearances",
           "type": "object"
         },
+        "cold_start": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ColdStartView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "debug": {
           "anyOf": [
             {
@@ -363,6 +427,11 @@
           "title": "Reason",
           "type": "string"
         },
+        "rig": {
+          "default": "hw4_no_bumper",
+          "title": "Rig",
+          "type": "string"
+        },
         "safety_reason": {
           "title": "Safety Reason",
           "type": "string"
@@ -439,7 +508,9 @@
         "handback_reason",
         "override_ack",
         "done",
-        "debug"
+        "debug",
+        "cold_start",
+        "rig"
       ],
       "title": "FrameMessage",
       "type": "object"
@@ -501,6 +572,11 @@
     "LiveMetrics": {
       "additionalProperties": false,
       "properties": {
+        "contacts": {
+          "default": 0,
+          "title": "Contacts",
+          "type": "integer"
+        },
         "elapsed": {
           "title": "Elapsed",
           "type": "number"
@@ -537,7 +613,8 @@
         "replans",
         "spot_switches",
         "yield_events",
-        "hard_brakes"
+        "hard_brakes",
+        "contacts"
       ],
       "title": "LiveMetrics",
       "type": "object"
@@ -716,6 +793,11 @@
     "ScenarioSummary": {
       "additionalProperties": false,
       "properties": {
+        "cold_start": {
+          "default": false,
+          "title": "Cold Start",
+          "type": "boolean"
+        },
         "complaints": {
           "items": {
             "type": "string"
@@ -750,7 +832,8 @@
         "complaints",
         "description",
         "location_id",
-        "lighting"
+        "lighting",
+        "cold_start"
       ],
       "title": "ScenarioSummary",
       "type": "object"
@@ -971,6 +1054,16 @@
     "StartRunRequest": {
       "additionalProperties": false,
       "properties": {
+        "rig": {
+          "default": "hw4_no_bumper",
+          "enum": [
+            "hw4_no_bumper",
+            "hw4_bumper",
+            "hw4_bumper_radar"
+          ],
+          "title": "Rig",
+          "type": "string"
+        },
         "scenario_id": {
           "title": "Scenario Id",
           "type": "string"
@@ -979,6 +1072,11 @@
           "default": 0,
           "title": "Seed",
           "type": "integer"
+        },
+        "sentry": {
+          "default": false,
+          "title": "Sentry",
+          "type": "boolean"
         },
         "settings": {
           "anyOf": [
@@ -1005,7 +1103,9 @@
         "scenario_id",
         "system",
         "seed",
-        "settings"
+        "settings",
+        "rig",
+        "sentry"
       ],
       "title": "StartRunRequest",
       "type": "object"

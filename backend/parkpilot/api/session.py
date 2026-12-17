@@ -25,10 +25,11 @@ from parkpilot.api.protocol import (
 )
 from parkpilot.behavior.types import OverrideSpot
 from parkpilot.core.config import UserSettings
+from parkpilot.metrics.bench import variant_config
 from parkpilot.preferences.store import PreferenceRepository
 from parkpilot.scenarios.loader import load_scenario
 from parkpilot.sim.engine import DT, Simulation
-from parkpilot.sim.systems import SYSTEMS, system_config
+from parkpilot.sim.systems import SYSTEMS
 
 FRAME_HZ = 30.0
 GRID_HZ = 4.0
@@ -89,13 +90,24 @@ class SessionManager:
         self.sessions: dict[str, RunSession] = {}
 
     def start(
-        self, scenario_id: str, system: str, seed: int, settings: UserSettings | None
+        self,
+        scenario_id: str,
+        system: str,
+        seed: int,
+        settings: UserSettings | None,
+        rig: str = "hw4_no_bumper",
+        sentry: bool = False,
     ) -> RunSession:
         sc = load_scenario(scenario_id)
         chosen = self._merged_settings(sc.user, settings)
         remembered = self.preferences.get_location(sc.location_id).positions()
         sim = Simulation(
-            sc, SYSTEMS[system], system_config(system), seed, settings=chosen, remembered=remembered
+            sc,
+            SYSTEMS[system],
+            variant_config(system, rig, sentry),
+            seed,
+            settings=chosen,
+            remembered=remembered,
         )
         location = sc.location_id
 

@@ -21,6 +21,8 @@ export const COLORS = {
   trackDynamic: "#ff4d6d",
   entrance: "#b388ff",
   debug: "rgba(255, 64, 129, 0.8)",
+  unknown: "rgba(155, 89, 182, 0.45)",
+  unverified: "rgba(255, 64, 200, 0.85)",
 };
 
 /**
@@ -79,6 +81,7 @@ export class WorldRenderer {
     this.drawLot(ctx, s.scene);
     this.drawGrid(ctx, s);
     const f = s.frame;
+    if (f) this.drawUnknown(ctx, s.scene, f);
     if (f) {
       this.drawSpots(ctx, f);
       if (f.debug) this.drawDebug(ctx, f);
@@ -133,6 +136,41 @@ export class WorldRenderer {
     ctx.globalAlpha = 0.9;
     ctx.drawImage(this.gridCanvas, x0, y1, w, h);
     ctx.globalAlpha = 1;
+  }
+
+  /** Cold start: UNKNOWN near-field cells (hatched violet) and the unverified ones on
+   * the intended way out (magenta outline). Distinct from never-observed far cells,
+   * which stay transparent. */
+  private drawUnknown(ctx: CanvasRenderingContext2D, scene: SceneMessage, f: FrameMessage): void {
+    const cs = f.cold_start;
+    if (!cs) return;
+    const g = scene.grid;
+    const size = g.resolution * this.camera.scale;
+    const cell = (idx: number): readonly [number, number] => {
+      const row = Math.floor(idx / g.nx);
+      const col = idx - row * g.nx;
+      return this.camera.worldToScreen(
+        g.origin_x + col * g.resolution,
+        g.origin_y + (row + 1) * g.resolution,
+      );
+    };
+    ctx.fillStyle = COLORS.unknown;
+    ctx.strokeStyle = COLORS.unknown;
+    ctx.lineWidth = 1;
+    for (const idx of cs.unknown_cells) {
+      const [sx, sy] = cell(idx);
+      ctx.fillRect(sx, sy, size, size);
+      ctx.beginPath();
+      ctx.moveTo(sx, sy + size);
+      ctx.lineTo(sx + size, sy);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = COLORS.unverified;
+    ctx.lineWidth = 1.5;
+    for (const idx of cs.unverified_cells) {
+      const [sx, sy] = cell(idx);
+      ctx.strokeRect(sx + 0.5, sy + 0.5, size - 1, size - 1);
+    }
   }
 
   private drawSpots(ctx: CanvasRenderingContext2D, f: FrameMessage): void {

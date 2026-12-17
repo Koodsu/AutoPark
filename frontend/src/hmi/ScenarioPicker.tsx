@@ -3,6 +3,14 @@ import type { ScenarioSummary, UserSettings } from "../generated/protocol";
 import { client } from "../session";
 import { appStore } from "../store/store";
 
+type Rig = "hw4_no_bumper" | "hw4_bumper" | "hw4_bumper_radar";
+
+const RIGS: { id: Rig; label: string }[] = [
+  { id: "hw4_no_bumper", label: "HW4, no bumper cam" },
+  { id: "hw4_bumper", label: "HW4 + bumper cam" },
+  { id: "hw4_bumper_radar", label: "HW4 + bumper cam + radar" },
+];
+
 interface Props {
   settings: UserSettings | null;
 }
@@ -12,6 +20,8 @@ export function ScenarioPicker({ settings }: Props) {
   const [scenario, setScenario] = useState("");
   const [system, setSystem] = useState<"parkpilot" | "baseline">("parkpilot");
   const [seed, setSeed] = useState(0);
+  const [rig, setRig] = useState<Rig>("hw4_no_bumper");
+  const [sentry, setSentry] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -28,7 +38,15 @@ export function ScenarioPicker({ settings }: Props) {
   const start = () => {
     setError("");
     appStore.getState().reset();
-    const req = { scenario_id: scenario, system, seed, settings: settings ?? null };
+    const coldStart = scenarios.find((s) => s.id === scenario)?.cold_start ?? false;
+    const req = {
+      scenario_id: scenario,
+      system,
+      seed,
+      settings: settings ?? null,
+      rig,
+      sentry: coldStart && sentry,
+    };
     client.startRun(req).catch((e: unknown) => setError(String(e)));
   };
 
@@ -71,6 +89,29 @@ export function ScenarioPicker({ settings }: Props) {
             style={{ width: "4em" }}
           />
         </label>
+        <select
+          value={rig}
+          onChange={(e) => setRig(e.target.value as Rig)}
+          aria-label="camera rig"
+          data-testid="rig"
+        >
+          {RIGS.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.label}
+            </option>
+          ))}
+        </select>
+        {current?.cold_start && (
+          <label title="Sentry-style change detection while parked">
+            <input
+              type="checkbox"
+              checked={sentry}
+              onChange={(e) => setSentry(e.target.checked)}
+              data-testid="sentry"
+            />
+            sentry
+          </label>
+        )}
         <button
           type="button"
           className="primary"

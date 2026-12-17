@@ -6,6 +6,10 @@ const TONE: Record<string, string> = {
   YIELD: "warn",
   REPLAN: "info",
   FALLBACK: "warn",
+  DEPARTED: "ok",
+  VERIFY: "info",
+  REVEAL: "info",
+  WAKE: "info",
 };
 
 export function StateBanner() {

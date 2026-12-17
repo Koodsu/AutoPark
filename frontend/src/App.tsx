@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { UserSettings } from "./generated/protocol";
 import { ClearanceGauges } from "./hmi/ClearanceGauges";
+import { ColdStartPanel } from "./hmi/ColdStartPanel";
 import { Controls } from "./hmi/Controls";
 import { PreferencesPanel } from "./hmi/PreferencesPanel";
 import { ScenarioPicker } from "./hmi/ScenarioPicker";
@@ -35,6 +36,7 @@ export function App() {
         <aside>
           <ScenarioPicker settings={settings} />
           <Controls />
+          <ColdStartPanel />
           <SpotPanel />
           <ClearanceGauges />
           <TransitionLog />

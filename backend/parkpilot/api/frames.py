@@ -7,6 +7,7 @@ import base64
 import numpy as np
 
 from parkpilot.api.protocol import (
+    ColdStartView,
     DebugLayer,
     DebugObject,
     EgoView,
@@ -48,6 +49,7 @@ def scenario_summary(sc: Scenario) -> ScenarioSummary:
         description=sc.description.strip(),
         location_id=sc.location_id,
         lighting=sc.lighting,
+        cold_start=sc.wake is not None,
     )
 
 
@@ -174,6 +176,7 @@ def build_frame(
             spot_switches=tel.spot_switches,
             yield_events=tel.yield_events,
             hard_brakes=tel.hard_brakes,
+            contacts=_contacts(sim),
         ),
         transitions=[
             TransitionView(t=round(x.t, 2), src=x.src.value, dst=x.dst.value, reason=x.reason)
@@ -184,6 +187,40 @@ def build_frame(
         override_ack=tel.override_ack,
         done=sim.done,
         debug=build_debug(sim) if debug else None,
+        cold_start=build_cold_start(sim),
+        rig=sim.config.sensor.rig.value,
+    )
+
+
+def _contacts(sim: Simulation) -> int:
+    n, prev = 0, False
+    for _, sample in sim.log.truth:
+        if sample.collision and not prev:
+            n += 1
+        prev = sample.collision
+    return n
+
+
+def _cell_indices(sim: Simulation, cells: FloatArray | None) -> list[int]:
+    if cells is None or len(cells) == 0:
+        return []
+    g = sim.perception.grid
+    rows, cols = g.to_cells(np.asarray(cells))
+    ok = g.in_bounds(rows, cols)
+    return sorted({int(r) * g.nx + int(c) for r, c in zip(rows[ok], cols[ok], strict=True)})
+
+
+def build_cold_start(sim: Simulation) -> ColdStartView | None:
+    if sim.wake is None:
+        return None
+    tel = sim.autonomy.telemetry
+    return ColdStartView(
+        memory_restored=sim.wake.memory_restored,
+        memory_trust=round(sim.wake.trust, 3),
+        sentry=sim.wake.sentry,
+        unknown_cells=_cell_indices(sim, tel.unknown_cells),
+        unverified_cells=_cell_indices(sim, tel.unverified_cells),
+        reveal_purpose=tel.reveal_purpose,
     )
 
 

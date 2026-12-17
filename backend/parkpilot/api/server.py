@@ -52,7 +52,9 @@ def create_app(preferences: PreferenceRepository | None = None) -> FastAPI:
     def start_run(req: StartRunRequest) -> RunInfo:
         if req.scenario_id not in list_scenario_ids():
             raise HTTPException(404, f"unknown scenario {req.scenario_id}")
-        session = manager.start(req.scenario_id, req.system, req.seed, req.settings)
+        session = manager.start(
+            req.scenario_id, req.system, req.seed, req.settings, req.rig, req.sentry
+        )
         return RunInfo(
             run_id=session.run_id,
             ws_path=f"/ws/runs/{session.run_id}",

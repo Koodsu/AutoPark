@@ -37,6 +37,8 @@ class ScenarioSummary(_Wire):
     description: str
     location_id: str
     lighting: float
+    cold_start: bool = False
+    """A depart mission: the car wakes up parked and must leave the spot."""
 
 
 class GridInfo(_Wire):
@@ -125,6 +127,8 @@ class LiveMetrics(_Wire):
     spot_switches: int
     yield_events: int
     hard_brakes: int
+    contacts: int = 0
+    """Simulator ground truth (not autonomy output): contact episodes so far."""
 
 
 class DebugObject(_Wire):
@@ -140,6 +144,20 @@ class DebugLayer(_Wire):
     agents: list[DebugObject]
     spots: list[DebugObject]
     zones: list[DebugObject]
+
+
+class ColdStartView(_Wire):
+    """Depart mission state for the HMI. Cells are flat grid indices (row * nx + col)."""
+
+    memory_restored: bool
+    memory_trust: float
+    """Confidence factor applied to remembered free space (1 = fully trusted)."""
+    sentry: bool
+    unknown_cells: list[int]
+    """Near-field cells nothing vouches for (UNKNOWN: treated as potentially occupied)."""
+    unverified_cells: list[int]
+    """The UNKNOWN cells the intended way out would drive over."""
+    reveal_purpose: str | None
 
 
 class FrameMessage(_Wire):
@@ -167,6 +185,8 @@ class FrameMessage(_Wire):
     override_ack: str | None
     done: bool
     debug: DebugLayer | None
+    cold_start: ColdStartView | None = None
+    rig: str = "hw4_no_bumper"
 
 
 class AckMessage(_Wire):
@@ -227,6 +247,10 @@ class StartRunRequest(_Wire):
     system: Literal["parkpilot", "baseline"] = "parkpilot"
     seed: int = 0
     settings: UserSettings | None = None
+    rig: Literal["hw4_no_bumper", "hw4_bumper", "hw4_bumper_radar"] = "hw4_no_bumper"
+    """Camera-rig variant."""
+    sentry: bool = False
+    """Cold start: sentry-style change detection while parked."""
 
 
 class RunInfo(_Wire):

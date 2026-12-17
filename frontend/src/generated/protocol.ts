@@ -31,6 +31,7 @@ export type RunId = string;
 export type ScenarioId = string;
 export type System = string;
 export type WsPath = string;
+export type ColdStart = boolean;
 export type Complaints = string[];
 export type Description = string;
 export type Id = string;
@@ -63,6 +64,12 @@ export type RearOverhang = number;
 export type Wheelbase = number;
 export type Width = number;
 export type ChosenSpot = string | null;
+export type MemoryRestored = boolean;
+export type MemoryTrust = number;
+export type RevealPurpose = string | null;
+export type Sentry = boolean;
+export type UnknownCells = number[];
+export type UnverifiedCells = number[];
 export type Id1 = string;
 export type Kind = string;
 export type Polygon = [number, number][];
@@ -80,6 +87,7 @@ export type Steer = number;
 export type Data = string;
 export type Version = number;
 export type HandbackReason = string | null;
+export type Contacts = number;
 export type Elapsed = number;
 export type GearChanges = number;
 export type HardBrakes = number;
@@ -92,6 +100,7 @@ export type Path = [number, number, number][];
 export type Paused = boolean;
 export type ProtocolVersion2 = number;
 export type Reason = string;
+export type Rig = string;
 export type SafetyReason = string;
 export type Seq = number;
 export type SpeedFactor = number;
@@ -131,8 +140,10 @@ export type Message = string;
 export type Type8 = "ack";
 export type Message1 = string;
 export type Type9 = "error";
+export type Rig1 = "hw4_no_bumper" | "hw4_bumper" | "hw4_bumper_radar";
 export type ScenarioId1 = string;
 export type Seed = number;
+export type Sentry1 = boolean;
 /**
  * How the user likes to end up in a perpendicular stall (C15).
  */
@@ -263,6 +274,7 @@ export interface RunInfo {
  * via the `definition` "ScenarioSummary".
  */
 export interface ScenarioSummary {
+  cold_start: ColdStart;
   complaints: Complaints;
   description: Description;
   id: Id;
@@ -316,6 +328,7 @@ export interface VehicleInfo {
 export interface FrameMessage {
   chosen_spot: ChosenSpot;
   clearances: Clearances;
+  cold_start: ColdStartView | null;
   debug: DebugLayer | null;
   done: Done;
   ego: EgoView;
@@ -328,6 +341,7 @@ export interface FrameMessage {
   paused: Paused;
   protocol_version: ProtocolVersion2;
   reason: Reason;
+  rig: Rig;
   safety_reason: SafetyReason;
   seq: Seq;
   speed_factor: SpeedFactor;
@@ -341,6 +355,20 @@ export interface FrameMessage {
 }
 export interface Clearances {
   [k: string]: number;
+}
+/**
+ * Depart mission state for the HMI. Cells are flat grid indices (row * nx + col).
+ *
+ * This interface was referenced by `ParkPilotProtocol`'s JSON-Schema
+ * via the `definition` "ColdStartView".
+ */
+export interface ColdStartView {
+  memory_restored: MemoryRestored;
+  memory_trust: MemoryTrust;
+  reveal_purpose: RevealPurpose;
+  sentry: Sentry;
+  unknown_cells: UnknownCells;
+  unverified_cells: UnverifiedCells;
 }
 /**
  * Ground truth, only sent when the HMI's debug toggle is on.
@@ -397,6 +425,7 @@ export interface GridPatch {
  * via the `definition` "LiveMetrics".
  */
 export interface LiveMetrics {
+  contacts: Contacts;
   elapsed: Elapsed;
   gear_changes: GearChanges;
   hard_brakes: HardBrakes;
@@ -469,8 +498,10 @@ export interface ErrorMessage {
  * via the `definition` "StartRunRequest".
  */
 export interface StartRunRequest {
+  rig: Rig1;
   scenario_id: ScenarioId1;
   seed: Seed;
+  sentry: Sentry1;
   settings: UserSettings | null;
   system: System3;
 }

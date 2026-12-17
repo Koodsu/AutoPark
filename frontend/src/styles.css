@@ -245,3 +245,34 @@ ul.log .t {
   display: flex;
   flex-direction: column;
 }
+
+.kv {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 10px;
+  margin: 0 0 6px;
+  font-size: 12px;
+}
+.kv dt {
+  color: #8b949e;
+}
+.kv dd {
+  margin: 0;
+}
+.legend {
+  font-size: 11px;
+  color: #8b949e;
+}
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin: 0 4px 0 8px;
+  vertical-align: middle;
+}
+.swatch.unknown {
+  background: rgba(155, 89, 182, 0.45);
+}
+.swatch.unverified {
+  border: 1.5px solid rgba(255, 64, 200, 0.85);
+}
