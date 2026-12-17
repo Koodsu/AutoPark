@@ -19,17 +19,21 @@ def _cmd_list(_: argparse.Namespace) -> int:
 
 def _cmd_bench(args: argparse.Namespace) -> int:
     from parkpilot.metrics.bench import run_benchmark
-    from parkpilot.metrics.report import save_results, write_report
+    from parkpilot.metrics.report import load_results, save_results, write_report
 
     scenarios = args.scenarios.split(",") if args.scenarios else None
-    results = run_benchmark(scenarios, args.seeds, workers=args.workers)
+    rigs = args.rigs.split(",")
+    results = run_benchmark(scenarios, args.seeds, workers=args.workers, rigs=rigs)
     docs = Path(args.docs)
     save_results(results, Path(args.results))
-    write_report(results, docs / "BENCHMARK.md", docs / "img", args.seeds)
+    before_path = docs / "benchmark_results_pre_hw4.json"
+    before = load_results(before_path) if before_path.is_file() else None
+    write_report(results, docs / "BENCHMARK.md", docs / "img", args.seeds, before)
     bad = [
         r
         for r in results
-        if r.system == "parkpilot" and (r.collisions or r.violations or r.missed_hazards)
+        if r.system == "parkpilot"
+        and (r.collisions or r.violations or r.missed_hazards or r.wake_hazards_missed)
     ]
     print(f"{len(results)} runs; report written to {docs / 'BENCHMARK.md'}")
     if bad:
@@ -62,6 +66,11 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--seeds", type=int, default=5)
     b.add_argument("--workers", type=int, default=4)
     b.add_argument("--scenarios", default="")
+    b.add_argument(
+        "--rigs",
+        default="hw4_no_bumper,hw4_bumper",
+        help="comma-separated camera-rig variants (the first is the headline rig)",
+    )
     b.add_argument("--docs", default=str(REPO_ROOT / "docs"))
     b.add_argument("--results", default=str(REPO_ROOT / "docs" / "benchmark_results.json"))
     b.add_argument("--strict", action="store_true", help="fail on any ParkPilot safety issue")

@@ -59,10 +59,25 @@ def test_report_generation(tmp_path: Path) -> None:
     md = tmp_path / "docs" / "BENCHMARK.md"
     write_report(results, md, tmp_path / "docs" / "img", 1)
     text = md.read_text()
-    assert "| Metric | Baseline | ParkPilot |" in text
+    assert "Baseline (HW4, no bumper camera)" in text
+    assert "Per scenario: HW4 + bumper camera" in text
     assert (tmp_path / "docs" / "img" / "bench_gear_changes.png").is_file()
-    rows = dict((label, (b, p)) for label, b, p in headline_rows(results))
-    assert rows["Collisions (total)"][1] == "0"
+    rows = {row[0]: row[1:] for row in headline_rows(results)}
+    # Columns: baseline/parkpilot on each rig.
+    assert rows["Collisions (total)"][1] == "0" and rows["Collisions (total)"][3] == "0"
+
+
+def test_report_has_a_cold_start_section(tmp_path: Path) -> None:
+    results = run_benchmark(["wake_pillar_front"], seeds=1, workers=1, rigs=["hw4_no_bumper"])
+    assert {(r.system, r.sentry) for r in results} == {
+        ("parkpilot", False),
+        ("baseline", False),
+        ("parkpilot", True),
+    }
+    md = tmp_path / "BENCHMARK.md"
+    write_report(results, md, tmp_path / "img", 1)
+    text = md.read_text()
+    assert "## Cold start" in text and "hw4_no_bumper + sentry" in text
 
 
 def test_open_lot_picks_the_oracle_spot_at_the_row_end() -> None:
