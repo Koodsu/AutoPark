@@ -237,3 +237,96 @@ class NaiveAutonomy:
             if (p[0] - pose.x) * math.cos(pose.theta) + (p[1] - pose.y) * math.sin(pose.theta) > 1.0
         ]
         return ahead or [self.route[-1]]
+
+
+class NaiveDepart:
+    """Baseline depart mission: whatever the current frame does not show as occupied is
+    free. No parked map, no notion of UNKNOWN: it plans to the exit and drives (re-planning
+    on the same fixed timer as when parking)."""
+
+    name = "baseline"
+    persists_memory = False
+
+    def __init__(self, config: ParkPilotConfig, *, exit_pose: Pose) -> None:
+        self.cfg = config
+        self.vehicle = VehicleModel(config.vehicle)
+        self.exit = exit_pose
+        self.planner = HybridAStar(
+            config.planner.model_copy(
+                update={
+                    "gear_change_cost": 0.0,
+                    "reverse_multiplier": 1.0,
+                    "clearance_cost": 0.0,
+                    "steer_change_cost": 0.0,
+                    "max_expansions": 3000,
+                }
+            ),
+            self.vehicle,
+        )
+        self.supervisor = SafetySupervisor(config.safety, config.tracker, self.vehicle)
+        self.driver = Driver(config.control, config.speed, self.vehicle)
+        self.telemetry = Telemetry(state=DriveState.DEPART, reason="leaving the spot")
+        self._state = DriveState.DEPART
+        self._t = 0.0
+        self._perc: PerceptionOutput | None = None
+        self._last_plan = -1e9
+        self._last_emergency = False
+
+    @property
+    def done(self) -> bool:
+        return self._state in TERMINAL
+
+    def command(self, cmd: AutonomyCommand) -> str:
+        if isinstance(cmd, Abort):
+            self._goto(DriveState.HANDBACK, "aborted")
+            self.telemetry.handback_reason = "aborted by the driver"
+            self.driver.clear()
+            return "aborting"
+        return "not available while leaving a spot"
+
+    def _goto(self, dst: DriveState, reason: str) -> None:
+        if dst is not self._state:
+            self.telemetry.transitions.append(Transition(self._t, self._state, dst, reason))
+        self._state = dst
+        self.telemetry.state = dst
+        self.telemetry.reason = reason
+
+    def step(
+        self, t: float, dt: float, state: VehicleState, perc: PerceptionOutput | None
+    ) -> ControlOutput:
+        self._t = t
+        if self._state in TERMINAL:
+            return self.driver.hold(state, dt)
+        if perc is not None:
+            self._perc = perc
+            self.telemetry.clearances = clearance_readouts(perc, state.pose, self.vehicle)
+        if self._perc is None:
+            return self.driver.hold(state, dt)
+        cs = self.cfg.cold_start
+        if (
+            state.pose.distance_to(self.exit) <= cs.exit_tolerance
+            and abs(math.remainder(state.pose.theta - self.exit.theta, math.tau))
+            <= cs.exit_heading_tolerance
+        ):
+            self.driver.clear()
+            self._goto(DriveState.DEPARTED, "out of the spot")
+            return self.driver.hold(state, dt)
+        checker = CollisionChecker(self._perc.grid, self.vehicle, self.cfg.safety.base_margin)
+        if perc is not None and (
+            self._t - self._last_plan >= REPLAN_PERIOD or not self.driver.active
+        ):
+            self._last_plan = self._t
+            res = self.planner.plan(state.pose, self.exit, checker)
+            self.telemetry.plans += 1
+            if res.success and res.path is not None:
+                self.driver.set_path(res.path, None, abs(state.speed))
+                self.telemetry.path = res.path
+                self.telemetry.replans += 1
+        decision = self.supervisor.evaluate(
+            state, self.driver.remaining_poses(), self._perc, checker
+        )
+        self.telemetry.safety = decision
+        if decision.emergency and not self._last_emergency:
+            self.telemetry.hard_brakes += 1
+        self._last_emergency = decision.emergency
+        return self.driver.step(state, dt, decision.speed_limit, decision.emergency).control

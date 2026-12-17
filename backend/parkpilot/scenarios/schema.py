@@ -115,6 +115,33 @@ class AgentDef(_Model):
     """If set, the agent starts once the ego is within this distance (m) of its start."""
 
 
+class WakeDef(_Model):
+    """Cold start: the car wakes up parked and must leave the spot (depart mission).
+
+    The parked map is produced by running the car's own perception along ``arrival`` (the
+    way it drove in) on the world *without* ``appeared``; the objects in ``appeared`` were
+    put down while it was parked. ``ego_start`` is the parked pose."""
+
+    arrival: list[tuple[float, float, float]]
+    """Poses (x, y, heading deg) the car drove through to park, oldest first."""
+    parked_hours: float = 8.0
+    memory: Literal["persisted", "lost"] = "persisted"
+    appeared: list[ObstacleDef] = Field(default_factory=list)
+    visitors: list[AgentDef] = Field(default_factory=list)
+    """People/carts that came by while parked (what sentry mode would see)."""
+    visit_duration: float = 30.0
+    """Simulated seconds of the parked period that sentry mode watches."""
+    exit: tuple[float, float, float]
+    """Where "out of the spot" is: x, y, heading deg (rear-axle reference)."""
+    hazards: list[int] = Field(default_factory=list)
+    """Indices into ``obstacles`` that sit in a blind band at wake-up (metrics only); every
+    ``appeared`` object counts as a hazard too."""
+
+    def exit_pose(self) -> Pose:
+        x, y, h = self.exit
+        return Pose(x, y, math.radians(h))
+
+
 class Scenario(_Model):
     id: str
     title: str
@@ -144,6 +171,8 @@ class Scenario(_Model):
     """True when the correct outcome is a safe handback (e.g. a full lot)."""
     notes: str = ""
     """Design notes, including any difficulty reductions and why."""
+    wake: WakeDef | None = None
+    """Set for cold-start scenarios: the mission is to leave the spot, not to park."""
 
     def start_pose(self) -> Pose:
         x, y, h = self.ego_start
@@ -154,8 +183,10 @@ def _pose(v: tuple[float, float, float]) -> Pose:
     return Pose(v[0], v[1], math.radians(v[2]))
 
 
-def build_world(sc: Scenario) -> World:
-    """Instantiate ground truth for a scenario. Pure: same input, same world."""
+def build_world(sc: Scenario, *, appeared: bool = True) -> World:
+    """Instantiate ground truth for a scenario. Pure: same input, same world.
+
+    ``appeared=False`` gives the world as it was when the car parked (cold start)."""
     world = World(
         bounds=sc.bounds,
         entrance=sc.entrance,
@@ -209,6 +240,9 @@ def build_world(sc: Scenario) -> World:
         world.lines.extend(lines)
     for i, ob in enumerate(sc.obstacles):
         world.obstacles.append(_obstacle(f"obs{i}_{ob.kind.value}", ob))
+    if appeared and sc.wake is not None:
+        for i, ob in enumerate(sc.wake.appeared):
+            world.obstacles.append(_obstacle(f"appeared{i}_{ob.kind.value}", ob))
     for i, zd in enumerate(sc.zones):
         z, feats = zone(f"zone{i}_{zd.type.value}", zd.type, _pose(zd.center), *zd.size)
         world.zones.append(z)
@@ -230,8 +264,8 @@ def _obstacle(oid: str, ob: ObstacleDef) -> Obstacle:
     return Obstacle(oid, ob.kind, circle_polygon(ob.center, radius), ob.height)
 
 
-def agent_specs(sc: Scenario) -> list[AgentSpec]:
-    """Runtime agent specs for a scenario's dynamic agents."""
+def agent_specs(sc: Scenario, agents: list[AgentDef] | None = None) -> list[AgentSpec]:
+    """Runtime agent specs for a scenario's dynamic agents (or the given ones)."""
     return [
         AgentSpec(
             id=a.id,
@@ -243,5 +277,5 @@ def agent_specs(sc: Scenario) -> list[AgentSpec]:
             reversing=a.reversing,
             trigger_distance=a.trigger_distance,
         )
-        for a in sc.agents
+        for a in (sc.agents if agents is None else agents)
     ]

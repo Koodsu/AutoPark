@@ -20,10 +20,11 @@ from parkpilot.behavior.types import (
     OverrideSpot,
 )
 from parkpilot.core.config import ParkPilotConfig, UserSettings
-from parkpilot.core.geometry import Pose, polygons_intersect, rect_polygon
+from parkpilot.core.geometry import Pose, polygon_distance, polygons_intersect, rect_polygon
 from parkpilot.perception.pipeline import Perception, PerceptionOutput
 from parkpilot.scenarios.schema import Scenario, agent_specs, build_world
 from parkpilot.sim.truth import TruthMonitor, TruthSample
+from parkpilot.sim.wake import WakeInfo, grid_status, prepare_wake, wake_hazards
 from parkpilot.vehicle.model import VehicleModel, VehicleState
 from parkpilot.world.agents import AgentSet, AgentState
 
@@ -59,6 +60,9 @@ class RunLog:
     car_agents: list[tuple[float, list[tuple[float, float]]]] = field(default_factory=list)
     """(t, positions of active car agents) per perception frame (metrics only)."""
     overrides: list[tuple[float, str]] = field(default_factory=list)
+    wake_hazards: list[tuple[float, str, float, str]] = field(default_factory=list)
+    """Cold start (metrics only): (t, hazard id, ground-truth distance from the footprint,
+    what the car's grid said about it: "occupied", "unknown" or "free")."""
 
 
 AutonomyFactory = Callable[
@@ -87,6 +91,18 @@ class Simulation:
         self.settings = settings or scenario.user
         self.perception = Perception(config, scenario.bounds)
         self.autonomy = autonomy_factory(config, scenario, self.settings, list(remembered or []))
+        self.wake: WakeInfo | None = None
+        self.hazards = wake_hazards(scenario, self.world)
+        if scenario.wake is not None:
+            # Cold start: build the parked map with the car's own perception and restore it
+            # for stacks that persist it.
+            self.wake = prepare_wake(
+                scenario,
+                config,
+                self.perception,
+                bool(getattr(self.autonomy, "persists_memory", False)),
+                seed,
+            )
         self.truth = TruthMonitor(self.world, self.vehicle)
         self.log = RunLog()
         self.t = 0.0
@@ -184,6 +200,11 @@ class Simulation:
         self.log.car_agents.append(
             (self.t, [(a.pose.x, a.pose.y) for a in agents if a.spec.kind == "car"])
         )
+        if self.hazards:
+            foot = self.vehicle.footprint(self.state.pose)
+            for hid, poly in self.hazards:
+                d = min(polygon_distance(f, poly) for f in foot)
+                self.log.wake_hazards.append((self.t, hid, d, grid_status(perc.grid, poly)))
 
     def _truth_ttc(self, agents: list[AgentState]) -> float:
         """Ground-truth time to contact with an agent along the ego's current motion."""

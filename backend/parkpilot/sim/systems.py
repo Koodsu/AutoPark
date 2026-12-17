@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from parkpilot.baseline.naive import NaiveAutonomy, baseline_config
+from parkpilot.baseline.naive import NaiveAutonomy, NaiveDepart, baseline_config
+from parkpilot.behavior.depart import DepartAutonomy
 from parkpilot.behavior.machine import ParkPilotAutonomy
 from parkpilot.behavior.types import AutonomyStack
 from parkpilot.core.config import ParkPilotConfig, UserSettings
@@ -16,6 +17,8 @@ def parkpilot_factory(
     settings: UserSettings,
     remembered: list[tuple[float, float]],
 ) -> AutonomyStack:
+    if scenario.wake is not None:
+        return DepartAutonomy(config, exit_pose=scenario.wake.exit_pose())
     return ParkPilotAutonomy(
         config,
         route=list(scenario.search_route),
@@ -33,6 +36,8 @@ def baseline_factory(
     remembered: list[tuple[float, float]],
 ) -> AutonomyStack:
     del remembered  # the baseline has no preference memory
+    if scenario.wake is not None:
+        return NaiveDepart(config, exit_pose=scenario.wake.exit_pose())
     return NaiveAutonomy(config, route=list(scenario.search_route), settings=settings)
 
 

@@ -1,0 +1,32 @@
+id: wake_low_post_side
+title: "Cold start: bollard beside the front wheel"
+complaints: [C7]
+description: >
+  Parked nose-in two hours ago, beside an empty bay. A 0.6 m bollard stands 0.25 m off
+  the left front fender, in the side blind band (the B-pillar cameras look forward and
+  outward, the repeaters rearward; the hood and fender hide the ground right beside the
+  front wheel). The way out is to reverse into the aisle and head east, which swings the
+  nose to the left: turning too early sweeps the fender into the bollard.
+location_id: office_lot
+bounds: [0, 0, 28, 14]
+entrance: [26, 3.4]
+ego_start: [13.4, 7.8, 90]
+search_route: [[13.4, 7.8], [20.0, 3.4]]
+rows:
+  - prefix: A
+    first_center: [5.0, 9.2, 90]
+    count: 7
+    occupied: [0, 1, 4, 5, 6]
+obstacles:
+  - {kind: bollard, center: [12.2, 11.1], radius: 0.12, height: 0.6}
+  - {kind: wall, center: [14.0, 12.2], size: [28.0, 0.3], height: 2.0}
+wake:
+  parked_hours: 2.0
+  memory: persisted
+  arrival: [[1.0, 3.6, 0], [9.2, 3.6, 0], [11.3, 4.16, 30], [12.84, 5.7, 60]]
+  exit: [20.0, 3.4, 0]
+  hazards: [0]
+max_time: 90.0
+notes: >
+  The bollard was in view while the car drove in, so the parked map knows it. A car that
+  wakes up with the current frame only does not.

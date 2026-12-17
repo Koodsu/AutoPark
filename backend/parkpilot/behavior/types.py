@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol
 
-from parkpilot.core.geometry import Pose
+from parkpilot.core.geometry import FloatArray, Pose
 from parkpilot.perception.pipeline import PerceptionOutput
 from parkpilot.planning.goal import GoalResult
 from parkpilot.planning.hybrid_astar import Path
@@ -27,9 +27,15 @@ class DriveState(StrEnum):
     REPLAN = "REPLAN"
     FALLBACK = "FALLBACK"
     HANDBACK = "HANDBACK"
+    # Depart mission (cold start): wake up parked and leave the spot.
+    WAKE = "WAKE"
+    VERIFY = "VERIFY"
+    REVEAL = "REVEAL"
+    DEPART = "DEPART"
+    DEPARTED = "DEPARTED"
 
 
-TERMINAL = frozenset({DriveState.PARKED, DriveState.HANDBACK})
+TERMINAL = frozenset({DriveState.PARKED, DriveState.HANDBACK, DriveState.DEPARTED})
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +91,12 @@ class Telemetry:
     yield_events: int = 0
     yield_time: float = 0.0
     parked_pose: Pose | None = None
+    unknown_cells: FloatArray | None = None
+    """Depart mission: centres of near-field UNKNOWN cells (nothing vouches for them)."""
+    unverified_cells: FloatArray | None = None
+    """Depart mission: the UNKNOWN cells the intended way out would drive over."""
+    reveal_purpose: str | None = None
+    """Depart mission: what the current reveal maneuver is for."""
 
 
 class AutonomyStack(Protocol):

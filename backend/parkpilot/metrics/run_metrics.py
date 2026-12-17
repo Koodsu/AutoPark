@@ -6,6 +6,7 @@ Ground truth is used *only* here and in the debug layer. Every number in
 
 from __future__ import annotations
 
+import itertools
 import math
 
 import numpy as np
@@ -40,6 +41,8 @@ class RunMetrics(BaseModel):
     scenario: str
     system: str
     seed: int
+    rig: str = "hw4_no_bumper"
+    sentry: bool = False
     parked: bool
     handback: bool
     abort_with_reason: bool | None
@@ -71,6 +74,23 @@ class RunMetrics(BaseModel):
     parked_spot: str | None
     repeat_match: bool | None = None
     override_honored: bool | None = None
+    # Cold start (depart mission); None for parking runs.
+    departed: bool | None = None
+    time_to_depart: float | None = None
+    departure_contacts: int | None = None
+    """Contact episodes with anything while leaving the spot. Must be 0."""
+    verify_time: float | None = None
+    """Time spent waking, verifying and revealing before driving off (s)."""
+    verify_distance: float | None = None
+    """Distance driven by reveal maneuvers (m)."""
+    reveals: int | None = None
+    unjustified_handback: bool | None = None
+    """Handed back although a collision-free way out existed through ground the car had
+    verified (truth occupancy, the car's own UNKNOWN cells blocked)."""
+    handback_reason: str | None = None
+    wake_hazards_missed: int | None = None
+    """Blind-band hazards the car touched or came within 0.3 m of while its grid treated
+    them as drivable."""
 
 
 def gear_changes(speeds: FloatArray, threshold: float = 0.05) -> int:
@@ -230,7 +250,9 @@ def compute_metrics(
         px, py = sim.scenario.scripted[0].position
         target = min(world.spots, key=lambda s: math.hypot(s.pose.x - px, s.pose.y - py))
         override_honored = isinstance(spot_obj, Spot) and spot_obj.id == target.id
+    wake = _wake_metrics(sim, collisions) if sim.scenario.wake is not None else {}
     return RunMetrics(
+        **wake,
         override_honored=override_honored,
         scenario=sim.scenario.id,
         system=system,
@@ -354,3 +376,86 @@ def _final_pose_metrics(sim: Simulation, parked: bool) -> dict[str, object]:
         port = veh.charge_port(pose)
         out["port"] = float(np.hypot(port[0] - ch.position[0], port[1] - ch.position[1]))
     return out
+
+
+WAKE_STATES = (DriveState.WAKE, DriveState.VERIFY, DriveState.REVEAL)
+HAZARD_NEAR = 0.3
+"""A hazard approached closer than this while the grid called it drivable is missed (m)."""
+
+
+def _wake_metrics(sim: Simulation, contacts: int) -> dict[str, object]:
+    tel = sim.autonomy.telemetry
+    ticks = sim.log.ticks
+    departed = tel.state is DriveState.DEPARTED
+    t_dep = next((r.t for r in ticks if r.state is DriveState.DEPARTED), None)
+    verify_time = sum(DT for r in ticks if r.state in WAKE_STATES)
+    verify_dist = 0.0
+    for a, b in itertools.pairwise(ticks):
+        if b.state is DriveState.REVEAL:
+            verify_dist += math.hypot(b.x - a.x, b.y - a.y)
+    reveals = sum(1 for tr in tel.transitions if tr.dst is DriveState.REVEAL)
+    guards = bool(getattr(sim.autonomy, "persists_memory", False))
+    missed: set[str] = set()
+    for _, hid, d, status in sim.log.wake_hazards:
+        drivable = status == "free" or (status == "unknown" and not guards)
+        if d <= 0.0 or (d < HAZARD_NEAR and drivable):
+            missed.add(hid)
+    unjustified = None
+    if tel.state is DriveState.HANDBACK and tel.handback_reason != "aborted by the driver":
+        unjustified = _exit_existed(sim)
+    return {
+        "handback_reason": tel.handback_reason,
+        "departed": departed,
+        "time_to_depart": t_dep,
+        "departure_contacts": contacts,
+        "verify_time": round(verify_time, 3),
+        "verify_distance": round(verify_dist, 3),
+        "reveals": reveals,
+        "unjustified_handback": unjustified,
+        "wake_hazards_missed": len(missed),
+    }
+
+
+def _exit_existed(sim: Simulation) -> bool:
+    """Ground-truth check of a handback: plan from where the car stopped to the exit on the
+    true obstacles, with the car's own UNKNOWN cells blocked (what it could not verify)."""
+    assert sim.scenario.wake is not None
+    from parkpilot.perception.grid import OccupancyGrid, edt_capped
+    from parkpilot.planning.collision import CollisionChecker
+    from parkpilot.planning.hybrid_astar import HybridAStar
+
+    cfg = sim.config
+    grid = OccupancyGrid(cfg.grid, sim.scenario.bounds, cfg.vehicle)
+    rows, cols = np.mgrid[0 : grid.ny, 0 : grid.nx]
+    centers = grid.cell_centers(rows.ravel().astype(np.int64), cols.ravel().astype(np.int64))
+    occ = np.zeros(len(centers), dtype=bool)
+    half = grid.res * 0.5
+    for o in sim.world.obstacles:
+        lo, hi = o.polygon.min(axis=0) - half, o.polygon.max(axis=0) + half
+        sel = np.flatnonzero(np.all((centers >= lo) & (centers <= hi), axis=1))
+        if len(sel):
+            occ[sel] = True
+    grid.logodds[:] = np.where(occ.reshape(grid.ny, grid.nx), cfg.grid.l_max, cfg.grid.l_min)
+    grid.observed[:] = True
+    grid.version += 1
+    unknown = np.zeros(grid.logodds.shape, dtype=bool)
+    cells = sim.autonomy.telemetry.unknown_cells
+    if cells is not None and len(cells):
+        r, c = grid.to_cells(cells)
+        ok = grid.in_bounds(r, c)
+        unknown[r[ok], c[ok]] = True
+    vehicle = sim.vehicle
+    checker = CollisionChecker(
+        grid,
+        vehicle,
+        cfg.safety.base_margin,
+        unknown=unknown,
+        unknown_distance=edt_capped(unknown, grid.res, vehicle.circle_radius + 1.0),
+        unknown_margin=cfg.cold_start.unknown_margin,
+    )
+    planner = HybridAStar(
+        cfg.planner.model_copy(update={"step": 0.5, "xy_resolution": 0.3, "max_expansions": 20000}),
+        vehicle,
+    )
+    res = planner.plan(sim.state.pose, sim.scenario.wake.exit_pose(), checker)
+    return bool(res.success)

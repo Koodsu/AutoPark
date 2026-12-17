@@ -1,0 +1,32 @@
+id: wake_memory_lost
+title: "Cold start: no parked map (after a software update)"
+complaints: [C7]
+description: >
+  Backed into a bay; the parked map was not persisted (software update, 12 V reset). A
+  0.3 m cone sits 0.4 m ahead of the front-right corner, below the hood line. The way out is
+  straight ahead, across the aisle into the overflow area. Without a bumper camera nothing can verify the ground right in
+  front of the car; with one, it can.
+location_id: office_lot
+bounds: [0, -8, 28, 15.5]
+entrance: [26, 3.4]
+ego_start: [13.4, 10.8, -90]
+search_route: [[13.4, 10.8], [13.4, -3.0]]
+rows:
+  - prefix: A
+    first_center: [5.0, 9.2, 90]
+    count: 7
+    occupied: [0, 1, 2, 5, 6]
+obstacles:
+  - {kind: wall, center: [14.0, 14.4], size: [28.0, 0.3], height: 2.0}
+  - {kind: cone, center: [12.85, 6.45], radius: 0.15, height: 0.3}
+wake:
+  parked_hours: 3.0
+  memory: lost
+  arrival: [[1.0, 3.6, 0], [17.6, 3.6, 0], [13.9, 7.2, -80]]
+  exit: [13.4, -3.0, -90]
+  hazards: [1]
+max_time: 90.0
+notes: >
+  The cone was there when the car backed in (the map would have known it), but the map is
+  gone. The bay to the car's left is empty, so it can back up and swerve around the cone
+  once it knows about it.
