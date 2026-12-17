@@ -172,10 +172,12 @@ def hw4_cameras(preset: RigPreset = RigPreset.HW4_NO_BUMPER) -> tuple[CameraConf
             x=-0.88,
             y=0.0,
             yaw=math.pi,
-            fov=2.3,
+            # Fisheye above the plate: the backup-camera view shows the rear bumper, so
+            # the ground is visible from ~0.15 m behind it (estimate).
+            fov=2.6,
             max_range=20.0,
             height=1.0,
-            max_depression=1.13,
+            max_depression=1.35,
             pixel_scale=2.0,
         ),
     ]
@@ -189,7 +191,9 @@ def hw4_cameras(preset: RigPreset = RigPreset.HW4_NO_BUMPER) -> tuple[CameraConf
                 fov=2.6,
                 max_range=12.0,
                 height=0.5,
-                max_depression=1.05,
+                # A fisheye in the bumper fascia looks down far enough to see its own
+                # bumper edge: ground visible from ~0.1 m ahead (estimate).
+                max_depression=1.35,
                 pixel_scale=2.0,
             )
         )
@@ -264,6 +268,9 @@ class GridConfig(FrozenModel):
     """Depth noise at or below which a hit carries the full ``l_occ`` (m)..."""
     min_hit_weight: float = 0.3
     """...noisier hits are weighted by ``sigma_ref / sigma``, but at least this much."""
+    tall_height: float = 1.2
+    """Objects at least this tall stick out above every blind band (hood, beltline and
+    deck are lower): rays passing over their cells from inside the band may erase them."""
     free_trust_range: float = 12.0
     """Free-space evidence beyond this range is ignored (stereo depth is unreliable)."""
     memory: bool = True
@@ -667,6 +674,51 @@ class UserSettings(FrozenModel):
     weights: RankingWeights = RankingWeights()
 
 
+class ColdStartConfig(FrozenModel):
+    """Waking up parked: map persistence, UNKNOWN handling and active perception."""
+
+    memory_half_life_h: float = 3.0
+    """Free-space memory loses half its confidence per this many parked hours (things get
+    put down next to parked cars). Occupied cells do not decay: walls stay walls."""
+    verify_free: float = -0.3
+    """An observed cell counts as verified free at or below this log-odds."""
+    near_field: float = 2.5
+    """UNKNOWN cells within this distance of the body are treated as potentially
+    occupied. Farther ones are seen by the cameras before the body can reach them."""
+    unknown_margin: float = 0.0
+    """Footprint inflation against UNKNOWN cells beyond half a cell (m); the body only,
+    since anything the cameras cannot see is lower than the mirrors."""
+    contact_strip: float = 0.125
+    """Cells whose centre is this close to the parked body count as under it at wake-up
+    (grid-resolution overlap, 1.25 cells)."""
+    wake_frames: int = 4
+    """Perception frames to fuse after waking before deciding anything."""
+    settle_frames: int = 3
+    """Frames to fuse after each reveal maneuver before re-planning."""
+    reveal_distances: tuple[float, ...] = (0.3, 0.6, 1.0, 1.5, 2.0)
+    """Candidate reveal maneuver lengths (m), straight and at full lock, both gears."""
+    reveal_length_cost: float = 8.0
+    """Information-gain cells a metre of reveal maneuver must buy."""
+    max_reveals: int = 4
+    """Reveal maneuvers before falling back to a guarded plan or handing back."""
+    reveal_speed: float = 0.35
+    """Speed cap while revealing (m/s)."""
+    depart_speed: float = 1.2
+    """Speed cap while leaving the spot (m/s)."""
+    exit_tolerance: float = 1.0
+    """Position tolerance at the exit pose (m)."""
+    exit_heading_tolerance: float = 0.6
+    """Heading tolerance at the exit pose (rad)."""
+    sentry: bool = False
+    """Sentry-style change detection while parked: low-rate sensing; tracks that come
+    close to the car invalidate the memory around them, and memory elsewhere does not
+    decay."""
+    sentry_radius: float = 2.0
+    """A track within this distance of the body counts as having approached the car (m)."""
+    sentry_invalidate: float = 1.2
+    """Memory within this distance of an approaching track's positions is invalidated."""
+
+
 class ParkPilotConfig(FrozenModel):
     """Root configuration for one autonomy stack instance."""
 
@@ -683,3 +735,4 @@ class ParkPilotConfig(FrozenModel):
     control: ControlConfig = ControlConfig()
     safety: SafetyConfig = SafetyConfig()
     behavior: BehaviorConfig = BehaviorConfig()
+    cold_start: ColdStartConfig = ColdStartConfig()

@@ -88,6 +88,9 @@ class SensorFrame:
     hit_low: NDArray[np.bool_] = field(default_factory=lambda: np.zeros(0, dtype=bool))
     """Per ray: the returned point is near the ground (stereo depth gives point height),
     i.e. a low object such as a curb or bollard rather than a car, wall or person."""
+    hit_height: FloatArray = field(default_factory=lambda: np.zeros(0))
+    """Per ray: height of the object the returned point belongs to (vision depth gives 3D
+    points; 0 for misses and false positives)."""
 
     @property
     def hit_points(self) -> FloatArray:
@@ -341,6 +344,11 @@ class CameraRig:
             hit_low=(segs.low[first] if len(segs.low) else np.zeros(len(hits), dtype=bool))
             & hits
             & ~phantom,
+            hit_height=np.where(
+                hits & ~phantom,
+                segs.height[first] if len(segs.height) else 0.0,
+                0.0,
+            ),
             ground_min=self.ground_min,
         )
         if len(segs.agent):

@@ -46,7 +46,14 @@ class CollisionChecker:
         vehicle: VehicleModel,
         margin: float,
         occupied: NDArray[np.bool_] | None = None,
+        unknown: NDArray[np.bool_] | None = None,
+        unknown_distance: FloatArray | None = None,
+        unknown_margin: float = 0.05,
     ) -> None:
+        """``unknown`` (optional): cells that must not be entered either because nothing
+        vouches for them (cold start). They are checked against the body only, inflated by
+        ``unknown_margin``: whatever the cameras cannot see is lower than the mirrors.
+        ``unknown_distance`` is the capped distance field of ``unknown`` (fast path)."""
         self.grid = grid
         self.vehicle = vehicle
         self.margin = margin
@@ -89,6 +96,19 @@ class CollisionChecker:
         )
         self.samples = np.vstack([body, mirror])
         """Footprint sample points in the rear-axle frame (M, 2)."""
+        self.unknown = unknown
+        self._unknown_distance = unknown_distance
+        self.unknown_margin = unknown_margin
+        mu = unknown_margin + grid.res * 0.5
+        self._unknown_samples = _rect_samples(
+            -c.rear_overhang - mu,
+            c.length - c.rear_overhang + mu,
+            -c.width / 2 - mu,
+            c.width / 2 + mu,
+            spacing,
+            band,
+        )
+        self._unknown_radius = vehicle.circle_radius + mu + grid.res
 
     def free(self, poses: FloatArray) -> NDArray[np.bool_]:
         """Per-pose collision-free flags for poses ``(N, 3)``.
@@ -105,7 +125,66 @@ class CollisionChecker:
         todo = np.flatnonzero(~sure)
         if len(todo):
             out[todo] = self._exact(p[todo])
+        if self.unknown is not None:
+            check = np.flatnonzero(out)
+            if len(check):
+                if self._unknown_distance is not None:
+                    d = self._lookup(self._unknown_distance, centers[check].reshape(-1, 2))
+                    far = d.reshape(len(check), -1).min(axis=1) >= self._unknown_radius
+                    check = check[~far]
+                if len(check):
+                    out[check] = ~self._hits(p[check], self._unknown_samples, self.unknown)
         return out
+
+    def _lookup(self, field: FloatArray, pts: FloatArray) -> FloatArray:
+        rows, cols = self.grid.to_cells(pts)
+        ok = self.grid.in_bounds(rows, cols)
+        out = np.zeros(len(pts))
+        out[ok] = field[rows[ok], cols[ok]]
+        return out
+
+    def _hits(
+        self, p: FloatArray, samples: FloatArray, mask: NDArray[np.bool_]
+    ) -> NDArray[np.bool_]:
+        c, s = np.cos(p[:, 2]), np.sin(p[:, 2])
+        sx, sy = samples[:, 0], samples[:, 1]
+        wx = p[:, 0:1] + c[:, None] * sx - s[:, None] * sy
+        wy = p[:, 1:2] + s[:, None] * sx + c[:, None] * sy
+        g = self.grid
+        cols = np.floor((wx - g.origin[0]) / g.res).astype(np.int64)
+        rows = np.floor((wy - g.origin[1]) / g.res).astype(np.int64)
+        inside = (rows >= 0) & (rows < g.ny) & (cols >= 0) & (cols < g.nx)
+        hit = np.zeros_like(inside)
+        hit[inside] = mask[rows[inside], cols[inside]]
+        return np.asarray(hit.any(axis=1))
+
+    def unknown_cells_under(self, poses: FloatArray) -> NDArray[np.bool_]:
+        """Mask of the UNKNOWN cells the body (plus ``unknown_margin``) would cover along
+        ``poses``: what a cold-started car must verify before driving this path."""
+        out = np.zeros(self.grid.logodds.shape, dtype=bool)
+        if self.unknown is None:
+            return out
+        p = np.asarray(poses, dtype=np.float64).reshape(-1, 3)
+        if not len(p):
+            return out
+        c = self.vehicle.config
+        mu = self.unknown_margin + self.grid.res * 0.5
+        full = _rect_samples(
+            -c.rear_overhang - mu,
+            c.length - c.rear_overhang + mu,
+            -c.width / 2 - mu,
+            c.width / 2 + mu,
+            self.grid.res * 0.9,
+        )
+        cs, sn = np.cos(p[:, 2]), np.sin(p[:, 2])
+        wx = p[:, 0:1] + cs[:, None] * full[:, 0] - sn[:, None] * full[:, 1]
+        wy = p[:, 1:2] + sn[:, None] * full[:, 0] + cs[:, None] * full[:, 1]
+        g = self.grid
+        cols = np.floor((wx - g.origin[0]) / g.res).astype(np.int64).ravel()
+        rows = np.floor((wy - g.origin[1]) / g.res).astype(np.int64).ravel()
+        ok = (rows >= 0) & (rows < g.ny) & (cols >= 0) & (cols < g.nx)
+        out[rows[ok], cols[ok]] = True
+        return out & self.unknown
 
     def _exact(self, p: FloatArray) -> NDArray[np.bool_]:
         c, s = np.cos(p[:, 2]), np.sin(p[:, 2])

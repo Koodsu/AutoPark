@@ -139,9 +139,10 @@ class OccupancyGrid:
             lr, lc = self.to_cells(hit_pts[frame.hit_low[frame.hits]])
             lok = self.in_bounds(lr, lc)
             self.low[lr[lok], lc[lok]] = True
-        if len(hit_pts) and len(frame.hit_low) == len(frame.hits):
-            # Points measured well above the ground mark cells as holding something tall.
-            tall_pts = hit_pts[~frame.hit_low[frame.hits]]
+        if len(hit_pts) and len(frame.hit_height) == len(frame.hits):
+            # Objects taller than any blind band mark their cells as tall: a ray that passes
+            # over such a cell without a return really means it is gone.
+            tall_pts = hit_pts[frame.hit_height[frame.hits] >= c.tall_height]
             tr_, tc_ = self.to_cells(tall_pts)
             tok = self.in_bounds(tr_, tc_)
             self.tall[tr_[tok], tc_[tok]] = True
@@ -164,11 +165,7 @@ class OccupancyGrid:
 
     def _clear_body(self, ego: Pose) -> None:
         v = self.vehicle
-        r = math.hypot(v.length, v.width)
-        lo = self.to_cells(np.array([ego.x - r, ego.y - r]))
-        hi = self.to_cells(np.array([ego.x + r, ego.y + r]))
-        r0, c0 = max(int(lo[0]), 0), max(int(lo[1]), 0)
-        r1, c1 = min(int(hi[0]) + 1, self.ny), min(int(hi[1]) + 1, self.nx)
+        r0, c0, r1, c1 = self._window(ego, math.hypot(v.length, v.width))
         if r1 <= r0 or c1 <= c0:
             return
         rr, cc = np.mgrid[r0:r1, c0:c1]
@@ -176,7 +173,56 @@ class OccupancyGrid:
         inside = self._body_distance(ego, centers) <= 0.0
         self.logodds[rr.ravel()[inside], cc.ravel()[inside]] = self.cfg.l_min
 
+    def mark_body_free(self, ego: Pose, strip: float = 0.0) -> None:
+        """The ground under the parked car is known free: nothing can sit inside the body.
+
+        ``strip`` extends this to cells whose centre lies within that distance of the body,
+        i.e. cells the body already overlaps at grid resolution."""
+        v = self.vehicle
+        r = math.hypot(v.length, v.width)
+        r0, c0, r1, c1 = self._window(ego, r)
+        if r1 <= r0 or c1 <= c0:
+            return
+        rr, cc = np.mgrid[r0:r1, c0:c1]
+        centers = self.cell_centers(rr.ravel(), cc.ravel())
+        inside = self._body_distance(ego, centers) <= strip
+        inside &= self.logodds[rr.ravel(), cc.ravel()] <= self.cfg.occupied_threshold
+        self.logodds[rr.ravel()[inside], cc.ravel()[inside]] = self.cfg.l_min
+        self.observed[rr.ravel()[inside], cc.ravel()[inside]] = True
+        self.version += 1
+
+    def _window(self, ego: Pose, reach: float) -> tuple[int, int, int, int]:
+        lo = self.to_cells(np.array([ego.x - reach, ego.y - reach]))
+        hi = self.to_cells(np.array([ego.x + reach, ego.y + reach]))
+        r0, c0 = max(int(lo[0]), 0), max(int(lo[1]), 0)
+        r1, c1 = min(int(hi[0]) + 1, self.ny), min(int(hi[1]) + 1, self.nx)
+        return r0, c0, r1, c1
+
     # -- queries ---------------------------------------------------------------------------
+    def verified_free(self, threshold: float) -> NDArray[np.bool_]:
+        """Cells the car has positive evidence are free: observed and confidently empty."""
+        return np.asarray(self.observed & (self.logodds <= threshold))
+
+    def unknown_near(self, ego: Pose, near_field: float) -> NDArray[np.bool_]:
+        """UNKNOWN cells within ``near_field`` of the body: neither verified free nor
+        occupied. Only the car's own observations and memory enter this; a cold-started car
+        must treat these as potentially holding something low."""
+        out = np.zeros(self.logodds.shape, dtype=bool)
+        v = self.vehicle
+        r0, c0, r1, c1 = self._window(ego, math.hypot(v.length, v.width) + near_field)
+        if r1 <= r0 or c1 <= c0:
+            return out
+        rr, cc = np.mgrid[r0:r1, c0:c1]
+        centers = self.cell_centers(rr.ravel(), cc.ravel())
+        near = (self._body_distance(ego, centers) <= near_field).reshape(rr.shape)
+        lo = self.logodds[r0:r1, c0:c1]
+        # Observed cells whose evidence leans free are known: the cameras see that ground
+        # now (memory that has decayed below ``threshold`` is un-observed on restore). Cells
+        # leaning occupied but below the threshold stay UNKNOWN: possibly something low.
+        known = (self.observed[r0:r1, c0:c1] & (lo <= 0.0)) | (lo > self.cfg.occupied_threshold)
+        out[r0:r1, c0:c1] = near & ~known
+        return out
+
     def occupied(self) -> NDArray[np.bool_]:
         return np.asarray(self.logodds > self.cfg.occupied_threshold)
 

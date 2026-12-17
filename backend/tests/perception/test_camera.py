@@ -72,7 +72,9 @@ def test_hw4_rig_has_no_side_looking_door_cameras_and_a_side_band() -> None:
     post = box_obstacle("p", ObstacleKind.CURB, Pose(1.9, 1.3, 0.0), 0.5, 0.2, 0.15)
     frame = RIG.sense(0.0, EGO, _world([post]), [], np.random.default_rng(2))
     assert not _seen(frame.hit_points, post)
-    assert frame.ground_min.min() > 0.3
+    # Every camera has a ground blind distance; the rear fisheye's is the shortest (it
+    # sees its own bumper edge, ~0.15 m behind it).
+    assert frame.ground_min.min() > 0.15
     assert len(frame.ground_min) == len(frame.ranges) == len(frame.ray_sigma)
 
 

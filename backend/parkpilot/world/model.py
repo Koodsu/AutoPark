@@ -62,9 +62,19 @@ class ObstacleKind(StrEnum):
     CHARGER = "charger"
     SNOW_PILE = "snow_pile"
     CART_CORRAL = "cart_corral"
+    CONE = "cone"
+    WHEEL_STOP = "wheel_stop"
 
 
-LOW_OBJECT_KINDS = frozenset({ObstacleKind.CURB, ObstacleKind.BOLLARD, ObstacleKind.SNOW_PILE})
+LOW_OBJECT_KINDS = frozenset(
+    {
+        ObstacleKind.CURB,
+        ObstacleKind.BOLLARD,
+        ObstacleKind.SNOW_PILE,
+        ObstacleKind.CONE,
+        ObstacleKind.WHEEL_STOP,
+    }
+)
 """Obstacle kinds below camera-friendly height; hardest to see up close (the C7 pattern)."""
 
 
