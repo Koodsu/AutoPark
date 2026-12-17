@@ -135,3 +135,22 @@ def test_reverse_lights_intent_cue_triggers_yield_before_motion() -> None:
     assert track_kind(big) == "cart"
     big.extent = 4.0
     assert track_kind(big) == "vehicle"
+
+
+def test_path_is_also_checked_where_the_lagging_car_will_actually_go() -> None:
+    # The planned path along y=0 clears a block beside it; the car has drifted 0.3 m
+    # towards the block and is yawed 4 deg into it with the steering at full lock.
+    sup = SafetySupervisor(SafetyConfig(), TRK, VEH)
+    half = VEH.config.width / 2
+    block = (5.0, half + 0.35, 7.0, half + 1.5)
+    perc = _perception([], blocks=[block])
+    checker = CollisionChecker(perc.grid, VEH, sup.margin(perc.noise_sigma) * 0.5)
+    on_path = sup.evaluate(VehicleState(Pose(0, 0, 0), speed=1.0), _path(), perc, checker)
+    assert on_path.blocked_at is None
+    lock = VEH.config.max_steer
+    drifted = VehicleState(Pose(0, 0.3, math.radians(4)), speed=1.0, steer=lock)
+    d = sup.evaluate(drifted, _path(), perc, checker)
+    assert d.blocked_at is not None and d.reason == "obstacle on path"
+    # With steering authority left the follower closes the gap; no early stop.
+    tracking = VehicleState(Pose(0, 0.3, math.radians(4)), speed=1.0, steer=0.5 * lock)
+    assert sup.evaluate(tracking, _path(), perc, checker).blocked_at is None

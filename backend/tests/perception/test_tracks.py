@@ -81,3 +81,31 @@ def test_confirmed_track_survives_a_cluster_merge() -> None:
     assert [t.id for t in tr.confirmed()] == [track.id]
     assert track.speed <= CFG.max_speed
     assert track.speed < 1.0
+
+
+def test_reverse_light_cue_alone_does_not_latch_a_static_track() -> None:
+    tr = Tracker(CFG)
+    cue = CueObservation((3.0, 0.0), True)
+    for k in range(4):
+        tr.update(0.1 * k, _blob(3, 0), [cue])
+    assert tr.tracks[0].is_dynamic(CFG)
+    for k in range(4, 8):
+        tr.update(0.1 * k, _blob(3, 0), [])
+    assert not tr.tracks[0].is_dynamic(CFG)
+
+
+def test_pedestrian_translating_without_free_space_evidence_may_be_moving() -> None:
+    # Stepping out between parked cars: no confidently free cells under its hits, but the
+    # whole cluster (both edges) moves 1.3 m/s; a static outline revealed by parallax
+    # would keep its first-seen edge.
+    tr = Tracker(CFG)
+    for k in range(10):
+        tr.update(0.1 * k, _blob(5.0, 2.0 - 0.13 * k, n=4), [])
+    t = tr.tracks[0]
+    assert t.free_space_frames == 0
+    assert t.may_be_moving(CFG)
+    grow = Tracker(CFG)
+    for k in range(10):  # a parked car's outline revealing itself: one edge stays put
+        pts = np.stack([np.full(5, 5.0), np.linspace(2.0, 2.0 - 0.1 * k, 5)], axis=1)
+        grow.update(0.1 * k, pts, [])
+    assert not grow.tracks[0].may_be_moving(CFG)

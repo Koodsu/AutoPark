@@ -73,9 +73,11 @@ class Track:
             and self.free_space_frames >= cfg.free_space_frames
             and self.innovation <= cfg.max_innovation
         )
-        if moving or self.reverse_lights:
+        if moving:
             # Once a track has proven it moves, it stays a mover: a pedestrian who pauses
-            # in front of the car is still a pedestrian.
+            # in front of the car is still a pedestrian. A reverse-light cue alone does not
+            # latch: for a frame it can attach to a parked neighbor whose cluster merged
+            # with the backing car, which would then be a "mover" forever.
             self.latched_dynamic = True
         return moving or self.reverse_lights
 
@@ -89,11 +91,20 @@ class Track:
         """
         if self.is_dynamic(cfg):
             return True
+        if not self.confirmed(cfg) or self.innovation > cfg.max_innovation:
+            return False
+        if self.moving_frames >= cfg.provisional_frames and self.free_space_frames >= 1:
+            return True
+        # Free-space evidence can be missing where the cameras saw little ground (between
+        # parked cars, below the HW4 hood line). A pedestrian-sized cluster that has
+        # translated as a whole, both edges, by the travel a mover needs is not parallax on
+        # a static outline.
         return (
-            self.confirmed(cfg)
-            and self.moving_frames >= cfg.provisional_frames
-            and self.free_space_frames >= 1
-            and self.innovation <= cfg.max_innovation
+            self.extent < 1.0
+            and self.speed <= cfg.walker_max_speed
+            and self.moving_frames >= cfg.moving_frames
+            and self.displacement >= cfg.min_travel
+            and self.both_ends_moved(cfg.min_travel)
         )
 
     def both_ends_moved(self, distance: float) -> bool:

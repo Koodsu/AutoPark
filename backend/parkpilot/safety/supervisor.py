@@ -86,6 +86,16 @@ class SafetySupervisor:
         if len(path_ahead) > 1:
             window = s <= horizon
             free = checker.free(path_ahead[window])
+            # With the steering at full lock the follower has no authority left to close a
+            # tracking error, so the car lags the path in tight turns. Then also sweep the
+            # path as the car will actually trace it: the remaining path moved rigidly so
+            # that its nearest pose sits on the car's real pose. This is a pessimistic
+            # prediction, so it only counts as blocked on actual overlap (no margin).
+            saturated = abs(state.steer) >= 0.95 * self.vehicle.config.max_steer
+            tracked = _anchored(path_ahead[window], state.pose) if saturated else None
+            if tracked is not None:
+                bare = CollisionChecker(checker.grid, self.vehicle, 0.0, occupied=checker.occ)
+                free &= bare.free(tracked)
             # Poses at the very start that already overlap the margin (the car is wedged in a
             # tight spot) cannot be avoided by stopping; only judge the path once it is
             # clear, so the car may drive out along a path that gets clearer.
@@ -193,6 +203,22 @@ class SafetySupervisor:
             if points_in_convex_polygon(near, poly).any():
                 return True
         return False
+
+
+def _anchored(path: FloatArray, pose: Pose) -> FloatArray | None:
+    """``path`` rigidly moved so its first pose coincides with ``pose``; ``None`` when the
+    car is on the path (within 5 cm and 2 deg)."""
+    x0, y0, th0 = (float(v) for v in path[0])
+    dth = math.atan2(math.sin(pose.theta - th0), math.cos(pose.theta - th0))
+    if math.hypot(pose.x - x0, pose.y - y0) < 0.05 and abs(dth) < math.radians(2.0):
+        return None
+    c, s = math.cos(dth), math.sin(dth)
+    dx, dy = path[:, 0] - x0, path[:, 1] - y0
+    out = np.empty_like(path)
+    out[:, 0] = pose.x + c * dx - s * dy
+    out[:, 1] = pose.y + s * dx + c * dy
+    out[:, 2] = path[:, 2] + dth
+    return out
 
 
 def _arc_lengths(path: FloatArray) -> FloatArray:

@@ -323,6 +323,10 @@ class TrackerConfig(FrozenModel):
     """Physical speed cap for tracked agents in a parking lot (m/s)."""
     regain_gate: float = 2.5
     """Wider gate in which a confirmed but unmatched track re-acquires a cluster (m)."""
+    walker_max_speed: float = 2.0
+    """A pedestrian-sized track without free-space evidence is only predicted as a mover
+    up to this speed (m/s); faster small clusters are visibility edges sliding along low
+    curbs with the car, not people."""
 
 
 class SpotDetectionConfig(FrozenModel):
